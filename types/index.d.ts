@@ -48,13 +48,16 @@ export type Review = {
   card: Card | null
 }
 
-/** The head of the default branch on GitHub, with the verdict of its checks. */
-export type Main = { commit: string; ci: Check['state'] | null }
+/** The head of the default branch on GitHub, with the verdict of its checks and its Heroku CI run. */
+export type Main = { commit: string; ci: Check['state'] | null; run?: number }
 
 /** Whether the code of the first stage can go to the next one, and why. */
 export type Verdict = { state: 'ready' | 'waiting' | 'failed' | 'unknown'; text: string }
 
-export type View = { cards: Card[]; main: Main | null; at: number }
+/** The last Heroku CI run of a commit. */
+export type Run = Check & { commit: string }
+
+export type View = { cards: Card[]; main: Main | null; runs: Run[]; at: number }
 
 export type Target = { id: string; name: string; picked: boolean; missing: number }
 
@@ -88,6 +91,8 @@ export type PullRequest = {
   number: number
   title: string
   url: string
+  /** The commit at the tip of its branch. */
+  head: string
   state: 'open' | 'draft' | 'merged' | 'closed'
   ci: 'ok' | 'running' | 'failed' | null
   /** The checks that fail, as GitHub names them. */

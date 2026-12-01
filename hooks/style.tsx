@@ -18,6 +18,8 @@ export const PAINT = { ok: '#22a35a', running: '#d98700', failed: '#e04848', wai
 // Columns every card shares, so that both mods line up.
 export const LABEL = 13
 export const NAME = 20
+// Every card keeps this room on its right, so that a corner button moves no column.
+export const CORNER = 4
 
 export const svg = (width: number, height: number, body: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}">${body}</svg>`
@@ -37,11 +39,13 @@ export const START = glyph('▶')
 export const STOP = glyph('■')
 export const GIVE = glyph('→')
 export const TAKE = glyph('⏏')
+export const CHECKS = glyph('\u25CE')
 export const LOGS = glyph('≡')
 export const DIFF = glyph('⇄')
 export const FIX = glyph('✦')
-export const OPENED = glyph('▾')
-export const FOLDED = glyph('▸')
+// A button that is its icon alone.
+export const COLLAPSE = '\u25B4\uFE0E'
+export const EXPAND = '\u25BE\uFE0E'
 
 export const plural = (count: number, one: string, many: string) =>
   `${count} ${count > 1 ? many : one}`
@@ -117,8 +121,8 @@ export function line(ui: UI, row: Row, nameWidth = NAME) {
   )
 }
 
-/** A framed set of rows, named on its left. */
-export function group({ Box, Text }: UI, key: string, label: string, body: RenderChildren) {
+/** A framed set of rows, named on its left, with room for a button in its top right corner. */
+export function group({ Box, Text }: UI, key: string, label: string, body: RenderChildren, corner?: RenderChildren) {
   return (
     <Box key={key} borderStyle="round" borderColor={LINE} backgroundColor={CARD} paddingX={1} gap={1}>
       <Box width={LABEL} flexShrink={0}>
@@ -126,6 +130,9 @@ export function group({ Box, Text }: UI, key: string, label: string, body: Rende
       </Box>
       <Box flexDirection="column" flexGrow={1} flexShrink={1} rowGap="xs">
         {body}
+      </Box>
+      <Box width={CORNER} flexShrink={0} flexDirection="column" alignItems="flex-end">
+        {corner}
       </Box>
     </Box>
   )

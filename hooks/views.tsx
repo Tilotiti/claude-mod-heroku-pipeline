@@ -12,29 +12,29 @@ import type {
   Verdict,
   View,
 } from '../types'
-import { STAGES, STAGE_LABELS, ago, compareUrl, feederOf, gateOf, hasCrashed, isMoving, short, stepsOf } from './pipeline'
+import { STAGES, STAGE_LABELS, ago, compareUrl, feederOf, gateOf, hasCrashed, isMoving, runUrl, short, stepsOf, withRun } from './pipeline'
 import {
   ALERT,
   CARD,
+  CHECKS,
+  COLLAPSE,
   DIFF,
+  EXPAND,
   FIX,
   GIVE,
-  FOLDED,
   LINE,
   LOGS,
   NAME,
   OPEN,
   PAINT,
-  OPENED,
   PROMOTE,
   group,
-  factsLine,
   icon,
   line,
   plural,
   svg,
 } from './style'
-import type { Fact, Row, Status, Step, Tone, UI } from './style'
+import type { RenderChildren, Row, Status, Step, Tone, UI } from './style'
 
 export type Actions = {
   open: (url: string) => unknown
@@ -234,6 +234,7 @@ function pullRow(ui: UI, pull: PullRequest, data: Data, act: Actions): Drawn {
       pull.failing.length > 0 && (
         <Button key={`fix-${pull.number}`} plain label={`${FIX}Fix CI`} onPress={() => act.fixCi(pull.number)} />
       ),
+      runButton(ui, `ci-pr-${pull.number}`, pull.head, data, act),
       card && logsButton(ui, card, data, act),
       card && isReviewReady(review) && (
         <Button key={`open-${card.id}`} plain label={`${OPEN}Review app`} onPress={() => act.open(card.url)} />
@@ -279,14 +280,30 @@ function promoteButton({ Button }: UI, card: Card, data: Data, act: Actions) {
   )
 }
 
+/** Opens the Heroku CI run of a commit, while it is not a pass. */
+function runButton({ Button }: UI, key: string, commit: string, data: Data, act: Actions) {
+  const run = data.view?.runs.find(one => one.commit === commit)
+  if (!run || run.state === 'ok') return null
+
+  return (
+    <Button key={key} plain label={`${CHECKS}CI`} onPress={() => act.open(runUrl(data.pipeline.id, run.number))} />
+  )
+}
+
 function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
   const { Button } = ui
   const isAwaited = data.mergedAt !== null && data.view !== null && card.stage === firstStage(data.view) && !isMoving(card)
+  const main = data.view?.main
+  // The head of the branch this stage will receive, while it holds an older commit.
+  const coming =
+    main && data.view && card.stage === firstStage(data.view) && main.commit !== card.commit ? main : null
   const steps: Steps | null = isMoving(card)
     ? stepsUnderWay(card)
-    : isAwaited
-      ? { ci: 'running', build: 'waiting', release: 'waiting' }
-      : null
+    : coming?.ci === 'running' || coming?.ci === 'failed'
+      ? { ci: coming.ci, build: 'waiting', release: 'waiting' }
+      : isAwaited
+        ? { ci: 'running', build: 'waiting', release: 'waiting' }
+        : null
   const late = card.behind?.ahead ?? 0
   const feeder = data.view && feederOf(card, data.view.cards)
   const gate = verdictOf(card, data)
@@ -317,6 +334,7 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
           onPress={() => act.open(compareUrl(data.pipeline.repo, card.commit!, feeder.commit!))}
         />
       ),
+      coming && runButton(ui, `ci-${card.id}`, coming.commit, data, act),
       logsButton(ui, card, data, act),
       <Button key={`open-${card.id}`} plain label={`${OPEN}Open`} onPress={() => act.open(card.url)} />,
     ],
@@ -354,62 +372,39 @@ export function alertsOf(data: Data): Alert[] {
   return [...ofPulls, ...ofApps]
 }
 
-/** Where the folded pipeline stands, and what asks for a look: it follows the title on its line. */
-function summary(ui: UI, view: View, data: Data, act: Actions) {
-  const { Box, Text, Button } = ui
+/** The folded pipeline: where it stands, and what asks for a look. */
+function summaryRow(ui: UI, view: View, data: Data, act: Actions): Row {
+  const { Button } = ui
   const alerts = alertsOf(data)
   const isFailing = alerts.some(one => one.isFailure)
   const first = view.cards.find(card => card.stage === firstStage(view))
   const production = view.cards.filter(card => card.stage === 'production' && card.id !== first?.id)
   const late = Math.max(0, ...production.map(card => card.behind?.ahead ?? 0))
   const ready = data.reviews.filter(review => isReviewReady(review) && data.pulls.some(one => one.number === review.pr))
-  const facts: Fact[] = [
-    ...alerts.map(one => ({ text: one.text, tone: one.isFailure ? ('error' as const) : ('warning' as const) })),
-    ...data.pulls.map(pull => ({
-      text: ready.some(one => one.pr === pull.number) ? `PR #${pull.number} ready` : `PR #${pull.number}`,
-    })),
-    first && { text: `${STAGE_LABELS[first.stage].toLowerCase()} ${short(first.commit)}` },
-    production.length > 0 &&
-      (late > 0
-        ? { text: `production ${plural(late, 'commit', 'commits')} behind`, tone: 'warning' as const }
-        : { text: 'production up to date' }),
-  ]
 
-  return [
-    icon(ui, isFailing ? 'failed' : alerts.length ? 'running' : 'ok'),
-    <Box flexGrow={1} flexShrink={1} width={0}>
-      {factsLine(ui, facts)}
-    </Box>,
-    <Box flexShrink={0} gap={1} alignItems="center">
-      {ready.length === 1 && (
+  return {
+    key: 'summary',
+    state: isFailing ? 'failed' : alerts.length ? 'running' : 'ok',
+    name: isFailing ? 'Failure' : alerts.length ? 'In progress' : 'All green',
+    onName: () => act.open(`https://dashboard.heroku.com/pipelines/${data.pipeline.id}`),
+    facts: [
+      ...alerts.map(one => ({ text: one.text, tone: one.isFailure ? ('error' as const) : ('warning' as const) })),
+      ...data.pulls.map(pull => ({
+        text: ready.some(one => one.pr === pull.number) ? `PR #${pull.number} ready` : `PR #${pull.number}`,
+      })),
+      first && { text: `${STAGE_LABELS[first.stage].toLowerCase()} ${short(first.commit)}` },
+      production.length > 0 &&
+        (late > 0
+          ? { text: `production ${plural(late, 'commit', 'commits')} behind`, tone: 'warning' as const }
+          : { text: 'production up to date' }),
+    ],
+    actions: [
+      ready.length === 1 && (
         <Button key={`open-${ready[0]!.card!.id}`} plain label={`${OPEN}Review app`} onPress={() => act.open(ready[0]!.card!.url)} />
-      )}
-      {first && promoteButton(ui, first, data, act)}
-    </Box>,
-  ]
-}
-
-/** The pipeline's title line: a press folds the stages under it, or brings them back. */
-function title(ui: UI, data: Data, act: Actions) {
-  const { Box, Button } = ui
-  const { view, isFolded, pipeline } = data
-
-  return (
-    <Box alignItems="center" gap={1} paddingX={1}>
-      <Button key="fold" plain label={`${isFolded ? FOLDED : OPENED}Heroku`} onPress={() => act.fold(!isFolded)} />
-      {isFolded && view ? (
-        summary(ui, view, data, act)
-      ) : (
-        <Button
-          key="pipeline"
-          plain
-          dimColor
-          label={pipeline.name}
-          onPress={() => act.open(`https://dashboard.heroku.com/pipelines/${pipeline.id}`)}
-        />
-      )}
-    </Box>
-  )
+      ),
+      first && promoteButton(ui, first, data, act),
+    ],
+  }
 }
 
 /** The promotion about to be sent: what ships, where to, and why it would be forced. */
@@ -513,38 +508,44 @@ function promotionCard(ui: UI, promotion: Promotion, act: Actions) {
 }
 
 /** The session's review apps, then each stage of the pipeline, framed apart. */
-function stageGroups(ui: UI, data: Data, act: Actions) {
+function stageGroups(ui: UI, data: Data, act: Actions, corner: RenderChildren) {
   const cards = data.view?.cards ?? []
   // One name column for all rows, so that what follows lines up.
   const nameWidth = Math.min(28, Math.max(NAME, ...cards.map(card => card.name.length + 1)))
 
-  return STAGES.map(stage => {
-    const rows =
+  const stages = STAGES.map(stage => ({
+    stage,
+    rows:
       stage === 'review'
         ? data.pulls.map(pull => pullRow(ui, pull, data, act))
-        : cards.filter(card => card.stage === stage).map(card => appRow(ui, card, data, act))
+        : cards.filter(card => card.stage === stage).map(card => appRow(ui, card, data, act)),
+  })).filter(one => one.rows.length > 0)
 
-    return (
-      rows.length > 0 &&
-      group(ui, stage, STAGE_LABELS[stage], rows.map(row => drawn(ui, row, nameWidth)))
-    )
-  })
+  return stages.map(({ stage, rows }, index) =>
+    group(ui, stage, STAGE_LABELS[stage], rows.map(row => drawn(ui, row, nameWidth)), index === 0 && corner),
+  )
 }
 
-/** Every environment under its title, unless the person folded them. */
-export function band(ui: UI, data: Data, act: Actions) {
-  const { Box, Text } = ui
+/** Every environment, unless the person folded them: the first frame's corner does both. */
+export function band(ui: UI, given: Data, act: Actions) {
+  const { Box, Text, Button } = ui
+  // Every row reads the pull requests with what Heroku CI says of them.
+  const runs = given.view?.runs ?? []
+  const data = { ...given, pulls: given.pulls.map(pull => withRun(pull, runs, given.pipeline.id)) }
   const { view, confirm, promotion, note, isFolded } = data
   if (confirm) return confirmCard(ui, confirm, data.now, act)
+  const corner = (
+    <Button key="fold" plain dimColor={!isFolded} label={isFolded ? EXPAND : COLLAPSE} onPress={() => act.fold(!isFolded)} />
+  )
 
-  // A little room between the frames, and above the title: another mod's card may sit there.
+  // A little room between the frames, and above them: another mod's card may sit there.
   return (
-    <Box flexDirection="column" marginTop="sm" rowGap="sm">
+    <Box flexDirection="column" marginTop="xs" rowGap="xs">
       {note && <Text size="caption" color="error" wrap="truncate-end">{note}</Text>}
       {promotion && promotionCard(ui, promotion, act)}
-      {title(ui, data, act)}
-      {!view && !isFolded && <Text size="caption" dimColor>Reading Heroku…</Text>}
-      {view && !isFolded ? stageGroups(ui, data, act) : null}
+      {!view && group(ui, 'reading', 'Heroku', <Text size="caption" dimColor>Reading Heroku…</Text>)}
+      {view && isFolded ? group(ui, 'folded', 'Heroku', line(ui, summaryRow(ui, view, data, act)), corner) : null}
+      {view && !isFolded ? stageGroups(ui, data, act, corner) : null}
     </Box>
   )
 }

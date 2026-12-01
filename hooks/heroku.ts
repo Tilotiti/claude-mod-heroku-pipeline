@@ -2,7 +2,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { App, Card, Dyno, Gap, Main, Pipeline, PullRequest, Review, Stage, View } from '../types'
-import { STAGES, changesOf, checkOf, deployState, feederOf, targetsOf } from './pipeline'
+import { STAGES, changesOf, checkOf, deployState, feederOf, lastRuns, mainWith, targetsOf } from './pipeline'
 import type { Build, Commit, Release, TestRun } from './pipeline'
 import { ciOf, failingOf } from './parse'
 import { sh } from './shell'
@@ -236,7 +236,9 @@ export async function loadView($: EngineInterface, pipeline: Pipeline): Promise<
     }),
   )
 
-  return { cards, main, at: await $.clock.now() }
+  const tested = lastRuns(runs)
+
+  return { cards, main: mainWith(main, tested), runs: tested, at: await $.clock.now() }
 }
 
 type ReviewApp = { pr_number: number | null; status: Review['status']; app: { id: string } | null }
@@ -271,13 +273,14 @@ export async function findPullRequest(
   try {
     const which = number === undefined ? [] : [String(number)]
     const found = JSON.parse(
-      await sh($, 'gh', ['pr', 'view', ...which, '--json', 'number,title,url,state,isDraft,statusCheckRollup'], cwd),
+      await sh($, 'gh', ['pr', 'view', ...which, '--json', 'number,title,url,headRefOid,state,isDraft,statusCheckRollup'], cwd),
     )
 
     return {
       number: found.number,
       title: found.title,
       url: found.url,
+      head: found.headRefOid,
       state: found.state === 'OPEN' ? (found.isDraft ? 'draft' : 'open') : found.state === 'MERGED' ? 'merged' : 'closed',
       ci: ciOf(found.statusCheckRollup ?? []),
       failing: failingOf(found.statusCheckRollup ?? []),

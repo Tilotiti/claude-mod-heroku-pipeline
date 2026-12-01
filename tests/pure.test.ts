@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { ciOf, failingOf, prNumbersIn } from '../hooks/parse'
 import { remoteErrorsIn } from '../hooks/logs'
-import { changesOf, checkOf, deployState, gateOf, repoSlug, targetsOf } from '../hooks/pipeline'
+import { changesOf, checkOf, deployState, gateOf, lastRuns, mainWith, repoSlug, targetsOf, withRun } from '../hooks/pipeline'
 import type { App, Card, Main } from '../types'
 
 const app = (name: string, stage: App['stage'], commit: string, extra: Partial<App> = {}): App => ({
@@ -179,4 +179,33 @@ test('a promotion lists the pull requests along the branch, and direct commits',
   ])
   // A comparison GitHub cut before its head shows what it holds.
   expect(changesOf(commits.slice(0, 2), 'gone').map(one => one.title)).toEqual(['Squashed change', 'Work inside the branch'])
+})
+
+test('Heroku CI speaks for a commit GitHub knows nothing of yet', async () => {
+  const run = (status: string) => lastRuns([{ number: 4, status, commit_sha: 'x' }])
+  const of = (github: 'ok' | 'running' | 'failed' | null, runs = run('running')) =>
+    mainWith({ commit: 'x', ci: github }, runs)?.ci
+  expect(of(null)).toBe('running')
+  expect(of('ok')).toBe('running')
+  expect(of('failed')).toBe('failed')
+  expect(of(null, run('failed'))).toBe('failed')
+  expect(of(null, run('succeeded'))).toBe('ok')
+  expect(of('ok', [])).toBe('ok')
+  expect(of(null, [])).toBeNull()
+  expect(mainWith(null, run('running'))).toBeNull()
+  expect(mainWith({ commit: 'x', ci: null }, run('running'))?.run).toBe(4)
+})
+
+test('a pull request takes the failed Heroku run of its head, once', async () => {
+  const pull = { number: 7, title: 't', url: 'u', head: 'x', state: 'open' as const, ci: null, failing: [] }
+  const runs = lastRuns([
+    { number: 3, status: 'succeeded', commit_sha: 'x' },
+    { number: 4, status: 'failed', commit_sha: 'x' },
+  ])
+  const tested = withRun(pull, runs, 'P')
+  expect(tested.ci).toBe('failed')
+  expect(tested.failing).toEqual([{ name: 'Heroku CI #4', url: 'https://dashboard.heroku.com/pipelines/P/tests/4' }])
+  const listed = { ...pull, failing: [{ name: 'continuous-integration/heroku', url: 'u' }] }
+  expect(withRun(listed, runs, 'P').failing).toEqual(listed.failing)
+  expect(withRun({ ...pull, head: 'other' }, runs, 'P')).toEqual({ ...pull, head: 'other' })
 })

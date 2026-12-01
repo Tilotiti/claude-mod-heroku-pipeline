@@ -1,4 +1,4 @@
-import type { App, Card, Change, Check, Deploy, Main, Stage, Verdict } from '../types'
+import type { App, Card, Change, Check, Deploy, Main, PullRequest, Run, Stage, Verdict } from '../types'
 import { plural } from './style'
 import type { Step } from './style'
 
@@ -89,6 +89,41 @@ export function checkOf(runs: TestRun[], commit: string | null): Check | null {
   return { state, number: run.number }
 }
 
+/** One verdict out of several voices: a failure outweighs a run, which outweighs a pass. */
+const ciAmong = (states: (Check['state'] | null | undefined)[]) =>
+  (['failed', 'running', 'ok'] as const).find(state => states.includes(state)) ?? null
+
+/** The last run of each commit Heroku CI tested. */
+export const lastRuns = (runs: TestRun[]): Run[] =>
+  [...new Set(runs.map(run => run.commit_sha))].map(commit => ({ commit, ...checkOf(runs, commit)! }))
+
+export const runUrl = (pipelineId: string, number: number) =>
+  `https://dashboard.heroku.com/pipelines/${pipelineId}/tests/${number}`
+
+/**
+ * The head of the default branch with the verdict of GitHub and of Heroku CI:
+ * GitHub may hear of a Heroku run only once it ended.
+ */
+export function mainWith(main: Main | null, runs: Run[]): Main | null {
+  if (!main) return null
+  const run = runs.find(one => one.commit === main.commit)
+
+  return { ...main, ci: ciAmong([main.ci, run?.state]), ...(run ? { run: run.number } : {}) }
+}
+
+/** A pull request with what Heroku CI says of its head. */
+export function withRun(pull: PullRequest, runs: Run[], pipelineId: string): PullRequest {
+  const run = runs.find(one => one.commit === pull.head)
+  if (!run) return pull
+  const isListed = pull.failing.some(one => /heroku/i.test(one.name))
+  const failing =
+    run.state === 'failed' && !isListed
+      ? [...pull.failing, { name: `Heroku CI #${run.number}`, url: runUrl(pipelineId, run.number) }]
+      : pull.failing
+
+  return { ...pull, ci: ciAmong([pull.ci, run.state]), failing }
+}
+
 export const isMoving = (app: App) =>
   app.deploy === 'building' || app.deploy === 'releasing'
 
@@ -136,8 +171,9 @@ export function gateOf(card: Card, cards: Card[], main: Main | null): Verdict | 
   if (hasCrashed(card))
     return verdict('failed', `${card.dynos.filter(one => one.crashed).map(one => one.type).join(', ')} crashed`)
   if (!main) return verdict('unknown', 'CI unknown')
-  if (main.ci === 'failed') return verdict('failed', `main CI failed on ${short(main.commit)}`)
-  if (main.ci === 'running') return verdict('waiting', 'Wait: main CI running')
+  const name = main.run ? `Heroku CI #${main.run}` : 'main CI'
+  if (main.ci === 'failed') return verdict('failed', `${name} failed on ${short(main.commit)}`)
+  if (main.ci === 'running') return verdict('waiting', `Wait: ${name} running`)
   if (main.ci === null) return verdict('unknown', `CI unknown on ${short(main.commit)}`)
   if (main.commit !== card.commit)
     return verdict('waiting', `Wait: ${short(main.commit)} not deployed yet`)

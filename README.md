@@ -5,10 +5,9 @@ review apps of the session's pull requests, staging, production.
 
 ## Collapse
 
-Every environment shows by default, under a “Heroku” title. A press on the title folds the session's
-pipeline into that line: pull requests, the commit on staging, how far production lags, and the
-promotion. The line still names what fails or moves. Another press brings the rows back. The
-pipeline's name, next to the title, opens Heroku.
+Every environment shows by default. The arrow in the top right corner of the first frame folds the
+session's pipeline into one line: pull requests, the commit on staging, how far production lags, and
+the promotion. The line still names what fails or moves. The same arrow brings the rows back.
 
 ## Pull requests
 
@@ -25,6 +24,12 @@ or “CI unknown”. The button then reads “Force”: it promotes what already
 confirmation says what stays out. The confirmation lists the pull requests that ship, links their
 diff on GitHub and lets you untick an app. Only a press on “Promote” or “Force” in it starts a
 promotion.
+
+## Heroku CI
+
+The band reads the pipeline's Heroku CI runs as well as GitHub's checks, since GitHub may hear of a
+run only once it ended. While Heroku CI runs on the default branch, staging names the run and shows
+its bar; a pull request takes the verdict of the run of its head. “CI” opens the run on Heroku.
 
 ## Requirements
 

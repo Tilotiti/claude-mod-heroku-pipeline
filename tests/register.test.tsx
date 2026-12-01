@@ -33,6 +33,8 @@ type Here = {
   isCrashed?: boolean
   /** The conclusion of the pull requests' check. */
   checks?: string
+  /** The status of a Heroku CI run, and the commit it tests. */
+  run?: { status: string; commit: string }
   /** The Heroku CLI is not installed. */
   isWithoutHeroku?: boolean
 }
@@ -90,6 +92,7 @@ function world(on: On, here: Here = {}) {
           number,
           title: number === 7 ? 'A menu' : `Other ${number}`,
           url: `https://github.com/me/shop/pull/${number}`,
+          headRefOid: `head${number}`,
           state: number === 11 ? 'MERGED' : 'OPEN',
           isDraft: false,
           statusCheckRollup: [{ context: 'tests', state: here.checks ?? 'SUCCESS', targetUrl: 'https://ci/1' }],
@@ -125,6 +128,8 @@ function world(on: On, here: Here = {}) {
       ]
     else if (path === '/pipelines') body = [{ id: 'P', name: 'shop' }]
     else if (path === '/pipelines/P/repository') body = { repository: { name: 'me/shop' } }
+    else if (path === '/pipelines/P/test-runs' && here.run)
+      body = [{ number: 41, status: here.run.status, commit_sha: here.run.commit }]
     else if (path === '/pipelines/P/review-apps')
       body = [7, 9, 30].map(number => ({ pr_number: number, status: 'created', app: { id: `r${number}` } }))
     else if (path === '/pipelines/P/pipeline-couplings')
@@ -221,16 +226,17 @@ test('every environment shows by default, by stage', async ($, on) => {
   await ui.unmount()
 })
 
-test('the Heroku title folds the pipeline into its line, and unfolds it', async ($, on) => {
+test('the corner button folds the pipeline into one line, and unfolds it', async ($, on) => {
   const { seen, ui } = await opened($, on)
 
-  await ui.press({ key: 'pipeline' })
-  expect(seen.ran).toContain('open -a Google Chrome https://dashboard.heroku.com/pipelines/P')
   await ui.press({ key: 'fold' })
   expect(await ui.find({ key: 'name-s' })).toBeUndefined()
+  expect(await ui.find({ key: 'name-summary', text: /All green/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /staging newcomm/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /production 2 commits behind/ })).toBeDefined()
   expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+  await ui.press({ key: 'name-summary' })
+  expect(seen.ran).toContain('open -a Google Chrome https://dashboard.heroku.com/pipelines/P')
   await ui.unmount()
   // The folded line draws in a terminal too.
   const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -384,3 +390,27 @@ test('the press reads main again: a merge since the last look is told', async ($
   await ui.unmount()
 })
 
+
+const SILENT = (line: string) =>
+  line.includes('api graphql') ? JSON.stringify({ commit: 'later555', state: null }) : undefined
+
+test('while Heroku CI runs on main, staging names the run and opens it', async ($, on) => {
+  const { seen, ui } = await opened($, on, { answer: SILENT, run: { status: 'running', commit: 'later555' } })
+
+  expect(await ui.find({ type: 'Text', text: /Wait: Heroku CI #41 running/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /CI unknown/ })).toBeUndefined()
+  await ui.press({ key: 'ci-s' })
+  expect(seen.ran).toContain('open -a Google Chrome https://dashboard.heroku.com/pipelines/P/tests/41')
+  await ui.unmount()
+})
+
+test('a failed Heroku run marks its pull request before GitHub hears of it', async ($, on) => {
+  const filled = prompts(on)
+  const { ui } = await opened($, on, { run: { status: 'failed', commit: 'head7' } })
+
+  expect(await ui.find({ type: 'Text', text: /CI failed: Heroku CI #41/ })).toBeDefined()
+  expect(await ui.find({ key: 'ci-pr-7' })).toBeDefined()
+  await ui.press({ key: 'fix-7' })
+  expect(filled[0]).toMatch(/pipelines\/P\/tests\/41/)
+  await ui.unmount()
+})

@@ -1,6 +1,6 @@
 {
   "name": "heroku-pipeline",
-  "version": "0.5.2",
+  "version": "0.5.5",
   "description": "Review apps, staging and production of the repository's Heroku pipeline, above the prompt",
   "types": "./types/index.d.ts",
   "license": "MIT"
