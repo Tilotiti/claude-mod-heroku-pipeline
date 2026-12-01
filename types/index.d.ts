@@ -112,8 +112,8 @@ declare module 'claude-code' {
       confirm: Shaped<Confirm | null>
       promotion: Shaped<Promotion | null>
       note: Shaped<string | null>
-      /** The person unfolded a band that had nothing to ask of them. */
-      isOpen: Shaped<boolean>
+      /** The person folded the band into one line. */
+      isFolded: Shaped<boolean>
     }
   }
 }

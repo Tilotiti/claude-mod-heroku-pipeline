@@ -40,8 +40,8 @@ export const TAKE = glyph('⏏')
 export const LOGS = glyph('≡')
 export const DIFF = glyph('⇄')
 export const FIX = glyph('✦')
-export const SHOW = glyph('▾')
-export const HIDE = glyph('▴')
+export const OPENED = glyph('▾')
+export const FOLDED = glyph('▸')
 
 export const plural = (count: number, one: string, many: string) =>
   `${count} ${count > 1 ? many : one}`
@@ -78,6 +78,21 @@ export type Row = {
   below?: RenderChildren
 }
 
+/** One line, cut at its end: the facts that matter come first. */
+export function factsLine({ Text }: UI, facts: Fact[]) {
+  return (
+    <Text size="caption" wrap="truncate-end">
+      {facts
+        .filter(fact => !!fact)
+        .map((fact, index) => (
+          <Text size="caption" dimColor={!fact.tone} color={fact.tone}>
+            {index ? ` · ${fact.text}` : fact.text}
+          </Text>
+        ))}
+    </Text>
+  )
+}
+
 /** One environment: state, name, facts, actions. */
 export function line(ui: UI, row: Row, nameWidth = NAME) {
   const { Box, Text, Button } = ui
@@ -90,16 +105,7 @@ export function line(ui: UI, row: Row, nameWidth = NAME) {
           <Button key={`name-${row.key}`} plain label={row.name} onPress={row.onName} />
         </Box>
         <Box flexGrow={1} flexShrink={1} width={0}>
-          {/* One line, cut at its end: the facts that matter come first. */}
-          <Text size="caption" wrap="truncate-end">
-            {row.facts
-              .filter(fact => !!fact)
-              .map((fact, index) => (
-                <Text size="caption" dimColor={!fact.tone} color={fact.tone}>
-                  {index ? ` · ${fact.text}` : fact.text}
-                </Text>
-              ))}
-          </Text>
+          {factsLine(ui, row.facts)}
         </Box>
         <Box flexShrink={0} gap={1} alignItems="center">
           {row.actions}

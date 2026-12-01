@@ -204,15 +204,9 @@ test('a confirmed promotion shows what ships and posts the release read, to the 
   await ui.unmount()
 })
 
-test('a calm pipeline is one line, until Details unfolds it by stage', async ($, on) => {
+test('every environment shows by default, by stage', async ($, on) => {
   const { seen, ui } = await opened($, on)
 
-  expect(await ui.find({ key: 'name-summary' })).toBeDefined()
-  expect(await ui.find({ key: 'name-s' })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /production 2 commits behind/ })).toBeDefined()
-  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
-
-  await ui.press({ key: 'show' })
   for (const text of [/^Review apps$/, /^Staging$/, /^Production$/])
     expect(await ui.find({ type: 'Text', text })).toBeDefined()
   for (const key of ['open-r7', 'open-s', 'diff-p1', 'errors-p1', 'name-pr-7', 'name-s']) await ui.press({ key })
@@ -224,23 +218,32 @@ test('a calm pipeline is one line, until Details unfolds it by stage', async ($,
   ])
     expect(seen.ran).toContain(`open -a Google Chrome ${url}`)
   expect(seen.opened).toEqual([])
-
-  await ui.press({ key: 'close-p1' })
-  await ui.press({ key: 'hide' })
-  expect(await ui.find({ key: 'name-s' })).toBeUndefined()
   await ui.unmount()
-  // The same line draws in a terminal.
+})
+
+test('the Heroku title folds the pipeline into its line, and unfolds it', async ($, on) => {
+  const { seen, ui } = await opened($, on)
+
+  await ui.press({ key: 'pipeline' })
+  expect(seen.ran).toContain('open -a Google Chrome https://dashboard.heroku.com/pipelines/P')
+  await ui.press({ key: 'fold' })
+  expect(await ui.find({ key: 'name-s' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /staging newcomm/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /production 2 commits behind/ })).toBeDefined()
+  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+  await ui.unmount()
+  // The folded line draws in a terminal too.
   const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
-  expect(await terminal.find({ key: 'show' })).toBeDefined()
+  await terminal.press({ key: 'fold' })
+  expect(await terminal.find({ key: 'name-s' })).toBeDefined()
   await terminal.unmount()
 })
 
-test('a crashed process unfolds the band by itself', async ($, on) => {
+test('a folded pipeline still says what fails', async ($, on) => {
   const { ui } = await opened($, on, { isCrashed: true })
 
-  expect(await ui.find({ key: 'name-p1' })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /worker crashed/ })).toBeDefined()
-  expect(await ui.find({ key: 'hide' })).toBeUndefined()
+  await ui.press({ key: 'fold' })
+  expect(await ui.find({ type: 'Text', text: /shop-p1: worker crashed/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -279,7 +282,6 @@ test('without the Heroku CLI the band stays hidden, and the command says why', a
 test('only the review apps of the pull requests the session acts on are read', async ($, on) => {
   on('tool.call', () => ({ result: {} }))
   const { seen, clock, ui } = await opened($, on)
-  await ui.press({ key: 'show' })
   expect(await ui.find({ key: 'name-pr-9' })).toBeUndefined()
 
   // Reading pull request 9 is not acting on it.
@@ -328,7 +330,6 @@ test('a new staging build is announced once', async ($, on) => {
 test('an app logs are read on a press, and given without their context', async ($, on) => {
   const filled = prompts(on)
   const { seen, ui } = await opened($, on)
-  await ui.press({ key: 'show' })
   expect(seen.ran.filter(line => line.includes('logs -a'))).toEqual([])
 
   await ui.press({ key: 'errors-p1' })
@@ -351,7 +352,6 @@ test('a green head of main offers the promotion', async ($, on) => {
   const { ui } = await opened($, on)
 
   expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
-  await ui.press({ key: 'show' })
   expect(await ui.find({ type: 'Text', text: /Ready for production/ })).toBeDefined()
   expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
   await ui.press({ key: 'promote-s' })

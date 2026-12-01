@@ -27,7 +27,7 @@ const mergedAtom = atom({ plugin: 'heroku-pipeline', key: 'mergedAt' } as const,
 const confirmAtom = atom({ plugin: 'heroku-pipeline', key: 'confirm' } as const, null, { shape: '1' })
 const promotionAtom = atom({ plugin: 'heroku-pipeline', key: 'promotion' } as const, null, { shape: '1' })
 const noteAtom = atom({ plugin: 'heroku-pipeline', key: 'note' } as const, null, { shape: '1' })
-const isOpenAtom = atom({ plugin: 'heroku-pipeline', key: 'isOpen' } as const, false, { shape: '1' })
+const isFoldedAtom = atom({ plugin: 'heroku-pipeline', key: 'isFolded' } as const, false, { shape: '1' })
 
 // Guards: a reload starts them over, `session.start` runs again.
 let ready: Promise<unknown> = Promise.resolve()
@@ -348,7 +348,7 @@ async function dataOf($: EngineInterface, pipeline: Pipeline): Promise<Data> {
     confirm: await read($, confirmAtom),
     promotion: await read($, promotionAtom),
     note: await read($, noteAtom),
-    isOpen: await read($, isOpenAtom),
+    isFolded: await read($, isFoldedAtom),
     now: await $.clock.now(),
   }
 }
@@ -369,7 +369,7 @@ const actionsOf = ($: EngineInterface): Actions => ({
   confirm: () => promote($),
   cancel: () => update($, confirmAtom, () => null),
   dismiss: () => update($, promotionAtom, () => null),
-  show: isOpen => update($, isOpenAtom, () => isOpen),
+  fold: isFolded => update($, isFoldedAtom, () => isFolded),
 })
 
 export const register: Register = on => {

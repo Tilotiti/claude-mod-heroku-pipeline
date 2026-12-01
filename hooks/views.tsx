@@ -19,21 +19,22 @@ import {
   DIFF,
   FIX,
   GIVE,
-  HIDE,
+  FOLDED,
   LINE,
   LOGS,
   NAME,
   OPEN,
   PAINT,
+  OPENED,
   PROMOTE,
-  SHOW,
   group,
+  factsLine,
   icon,
   line,
   plural,
   svg,
 } from './style'
-import type { Row, Status, Step, Tone, UI } from './style'
+import type { Fact, Row, Status, Step, Tone, UI } from './style'
 
 export type Actions = {
   open: (url: string) => unknown
@@ -46,7 +47,7 @@ export type Actions = {
   confirm: () => unknown
   cancel: () => unknown
   dismiss: () => unknown
-  show: (isOpen: boolean) => unknown
+  fold: (isFolded: boolean) => unknown
 }
 
 export type Data = {
@@ -59,7 +60,7 @@ export type Data = {
   confirm: Confirm | null
   promotion: Promotion | null
   note: string | null
-  isOpen: boolean
+  isFolded: boolean
   now: number
 }
 
@@ -324,58 +325,91 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
   }
 }
 
-/** Nothing moves, fails or waits for the person: one line says it all. */
-export function isCalm(data: Data) {
+type Alert = { text: string; isFailure: boolean }
+
+/** What fails, moves or waits for the person: the folded line must not hide it. */
+export function alertsOf(data: Data): Alert[] {
   const { view, pulls, reviews } = data
-  if (!view || data.note || data.confirm || data.promotion || data.mergedAt !== null) return false
-  if (Object.keys(data.appErrors).length > 0) return false
-  if (pulls.some(pull => pull.ci === 'failed' || stepsOfPull(pull, reviews.find(one => one.pr === pull.number))))
-    return false
-  if (reviews.some(review => isReviewBroken(review))) return false
+  const failure = (text: string) => ({ text, isFailure: true })
+  const wait = (text: string) => ({ text, isFailure: false })
+  const ofPulls = pulls.flatMap(pull => {
+    const review = reviews.find(one => one.pr === pull.number)
+    if (pull.ci === 'failed') return [failure(`PR #${pull.number} CI failed`)]
+    if (isReviewBroken(review)) return [failure(`PR #${pull.number} review app failed`)]
 
-  return !view.cards.some(card => {
-    const verdict = gateOf(card, view.cards, view.main)
-
-    return (
-      isMoving(card) ||
-      card.deploy === 'failed' ||
-      hasCrashed(card) ||
-      verdict?.state === 'waiting' ||
-      verdict?.state === 'failed'
-    )
+    return stepsOfPull(pull, review) ? [wait(`PR #${pull.number} in progress`)] : []
   })
+  const ofApps = (view?.cards ?? []).flatMap(card => {
+    const crashed = crashedFact(card)
+    if (crashed) return [failure(`${card.name}: ${crashed.text}`)]
+    // The first stage answers for the default branch too: its verdict says more.
+    const verdict = verdictOf(card, data)
+    if (verdict && (verdict.state === 'failed' || verdict.state === 'waiting'))
+      return [verdict.state === 'failed' ? failure(verdict.text) : wait(verdict.text)]
+    if (card.deploy === 'failed') return [failure(`${card.name} deploy failed`)]
+
+    return isMoving(card) ? [wait(`${card.name} deploying`)] : []
+  })
+
+  return [...ofPulls, ...ofApps]
 }
 
-function summaryRow(ui: UI, view: View, data: Data, act: Actions): Row {
-  const { Button } = ui
+/** Where the folded pipeline stands, and what asks for a look: it follows the title on its line. */
+function summary(ui: UI, view: View, data: Data, act: Actions) {
+  const { Box, Text, Button } = ui
+  const alerts = alertsOf(data)
+  const isFailing = alerts.some(one => one.isFailure)
   const first = view.cards.find(card => card.stage === firstStage(view))
   const production = view.cards.filter(card => card.stage === 'production' && card.id !== first?.id)
   const late = Math.max(0, ...production.map(card => card.behind?.ahead ?? 0))
   const ready = data.reviews.filter(review => isReviewReady(review) && data.pulls.some(one => one.number === review.pr))
+  const facts: Fact[] = [
+    ...alerts.map(one => ({ text: one.text, tone: one.isFailure ? ('error' as const) : ('warning' as const) })),
+    ...data.pulls.map(pull => ({
+      text: ready.some(one => one.pr === pull.number) ? `PR #${pull.number} ready` : `PR #${pull.number}`,
+    })),
+    first && { text: `${STAGE_LABELS[first.stage].toLowerCase()} ${short(first.commit)}` },
+    production.length > 0 &&
+      (late > 0
+        ? { text: `production ${plural(late, 'commit', 'commits')} behind`, tone: 'warning' as const }
+        : { text: 'production up to date' }),
+  ]
 
-  return {
-    key: 'summary',
-    state: 'ok',
-    name: 'All green',
-    onName: () => act.open(`https://dashboard.heroku.com/pipelines/${data.pipeline.id}`),
-    facts: [
-      ...data.pulls.map(pull => ({
-        text: ready.some(one => one.pr === pull.number) ? `PR #${pull.number} ready` : `PR #${pull.number}`,
-      })),
-      first && { text: `${STAGE_LABELS[first.stage].toLowerCase()} ${short(first.commit)}` },
-      production.length > 0 &&
-        (late > 0
-          ? { text: `production ${plural(late, 'commit', 'commits')} behind`, tone: 'warning' as const }
-          : { text: 'production up to date' }),
-    ],
-    actions: [
-      ready.length === 1 && (
+  return [
+    icon(ui, isFailing ? 'failed' : alerts.length ? 'running' : 'ok'),
+    <Box flexGrow={1} flexShrink={1} width={0}>
+      {factsLine(ui, facts)}
+    </Box>,
+    <Box flexShrink={0} gap={1} alignItems="center">
+      {ready.length === 1 && (
         <Button key={`open-${ready[0]!.card!.id}`} plain label={`${OPEN}Review app`} onPress={() => act.open(ready[0]!.card!.url)} />
-      ),
-      first && promoteButton(ui, first, data, act),
-      <Button key="show" plain label={`${SHOW}Details`} onPress={() => act.show(true)} />,
-    ],
-  }
+      )}
+      {first && promoteButton(ui, first, data, act)}
+    </Box>,
+  ]
+}
+
+/** The pipeline's title line: a press folds the stages under it, or brings them back. */
+function title(ui: UI, data: Data, act: Actions) {
+  const { Box, Button } = ui
+  const { view, isFolded, pipeline } = data
+
+  return (
+    <Box alignItems="center" gap={1} paddingX={1}>
+      <Button key="fold" plain label={`${isFolded ? FOLDED : OPENED}Heroku`} onPress={() => act.fold(!isFolded)} />
+      {isFolded && view ? (
+        summary(ui, view, data, act)
+      ) : (
+        <Button
+          key="pipeline"
+          plain
+          dimColor
+          label={pipeline.name}
+          onPress={() => act.open(`https://dashboard.heroku.com/pipelines/${pipeline.id}`)}
+        />
+      )}
+    </Box>
+  )
 }
 
 /** The promotion about to be sent: what ships, where to, and why it would be forced. */
@@ -497,24 +531,20 @@ function stageGroups(ui: UI, data: Data, act: Actions) {
   })
 }
 
+/** Every environment under its title, unless the person folded them. */
 export function band(ui: UI, data: Data, act: Actions) {
-  const { Box, Text, Button } = ui
-  const { view, confirm, promotion, note, isOpen } = data
+  const { Box, Text } = ui
+  const { view, confirm, promotion, note, isFolded } = data
   if (confirm) return confirmCard(ui, confirm, data.now, act)
-  const isQuiet = isCalm(data)
 
+  // A little room between the frames, and above the title: another mod's card may sit there.
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" marginTop="sm" rowGap="sm">
       {note && <Text size="caption" color="error" wrap="truncate-end">{note}</Text>}
       {promotion && promotionCard(ui, promotion, act)}
-      {!view && group(ui, 'reading', 'Heroku', <Text size="caption" dimColor>Reading Heroku…</Text>)}
-      {view && isQuiet && !isOpen ? group(ui, 'quiet', 'Heroku', line(ui, summaryRow(ui, view, data, act))) : null}
-      {view && !(isQuiet && !isOpen) ? stageGroups(ui, data, act) : null}
-      {isQuiet && isOpen && (
-        <Box justifyContent="flex-end">
-          <Button key="hide" plain dimColor label={`${HIDE}Hide`} onPress={() => act.show(false)} />
-        </Box>
-      )}
+      {title(ui, data, act)}
+      {!view && !isFolded && <Text size="caption" dimColor>Reading Heroku…</Text>}
+      {view && !isFolded ? stageGroups(ui, data, act) : null}
     </Box>
   )
 }

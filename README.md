@@ -3,11 +3,12 @@
 The Heroku pipeline of the session's GitHub repository, above the prompt, framed by stage: the
 review apps of the session's pull requests, staging, production.
 
-## One line while all is well
+## Collapse
 
-When nothing moves, fails or waits for you, the band is one line: pull requests, the commit on
-staging, how far production lags, and the promotion. “Details” unfolds it, and it unfolds by
-itself on a deployment, a failure or a pending merge.
+Every environment shows by default, under a “Heroku” title. A press on the title folds the session's
+pipeline into that line: pull requests, the commit on staging, how far production lags, and the
+promotion. The line still names what fails or moves. Another press brings the rows back. The
+pipeline's name, next to the title, opens Heroku.
 
 ## Pull requests
 
