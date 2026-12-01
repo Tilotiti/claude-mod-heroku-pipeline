@@ -3,6 +3,27 @@
 The Heroku pipeline of the session's GitHub repository, above the prompt, framed by stage: the
 review apps of the session's pull requests, staging, production.
 
+Its sibling, [local-server](https://github.com/Tilotiti/claude-mod-local-server), shows the Symfony
+server of the session's folder. With both installed, the local server sits above the pipeline, in the
+same style.
+
+## Install
+
+At the prompt of a terminal session:
+
+```
+/plugin install heroku-pipeline --marketplace Tilotiti/claude-mod-heroku-pipeline
+```
+
+From a shell:
+
+```bash
+claude plugin install heroku-pipeline --marketplace Tilotiti/claude-mod-heroku-pipeline
+```
+
+In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins,
+Add marketplace with `Tilotiti/claude-mod-heroku-pipeline`, then Add plugin.
+
 ## Collapse
 
 Every environment shows by default. The arrow in the top right corner of the first frame folds the
@@ -33,8 +54,10 @@ its bar; a pull request takes the verdict of the run of its head. “CI” opens
 
 ## Requirements
 
-The `heroku` and `gh` CLIs, both signed in. Without a pipeline linked to the repository, or without
-the Heroku CLI, the mod draws nothing.
+- macOS (the mod uses `open`).
+- Claude Code with mods; built and tested on 2.1.331.
+- The `heroku` and `gh` CLIs, both signed in. Without a pipeline linked to the repository, or without
+  the Heroku CLI, the mod draws nothing.
 
 ## Command
 
@@ -46,3 +69,9 @@ links the repository to a pipeline by hand.
 It reads Heroku and GitHub. It changes something only on your press: a promotion on Heroku. It reads
 your Heroku token from the CLI and sends it to Heroku alone. App logs are read on a press, and
 “Give to Claude” puts error lines in the prompt box without sending them.
+
+Links open in Google Chrome, or in the default browser without it.
+
+## License
+
+MIT

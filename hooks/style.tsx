@@ -1,4 +1,5 @@
-// The look both mods share. local-server and heroku-pipeline each hold a copy: keep them identical.
+// The look two mods share: claude-mod-local-server and claude-mod-heroku-pipeline each hold a copy.
+// Keep them identical.
 import type { ElementChildren, Elements } from 'claude-code'
 
 type Desktop = Elements['desktop']

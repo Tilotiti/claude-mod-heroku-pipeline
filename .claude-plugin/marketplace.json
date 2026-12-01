@@ -1,0 +1,12 @@
+{
+  "name": "claude-mod-heroku-pipeline",
+  "owner": {
+    "name": "Tilotiti"
+  },
+  "plugins": [
+    {
+      "name": "heroku-pipeline",
+      "source": "./"
+    }
+  ]
+}
