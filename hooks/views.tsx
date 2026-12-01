@@ -1,0 +1,520 @@
+// What the band draws. No `$` here: the hook hands in the surface's elements,
+// the data and what a press does.
+import type {
+  AppErrors,
+  Card,
+  Confirm,
+  LogError,
+  Pipeline,
+  Promotion,
+  PullRequest,
+  Review,
+  Verdict,
+  View,
+} from '../types'
+import { STAGES, STAGE_LABELS, ago, compareUrl, feederOf, gateOf, hasCrashed, isMoving, short, stepsOf } from './pipeline'
+import {
+  ALERT,
+  CARD,
+  DIFF,
+  FIX,
+  GIVE,
+  HIDE,
+  LINE,
+  LOGS,
+  NAME,
+  OPEN,
+  PAINT,
+  PROMOTE,
+  SHOW,
+  group,
+  icon,
+  line,
+  plural,
+  svg,
+} from './style'
+import type { Row, Status, Step, Tone, UI } from './style'
+
+export type Actions = {
+  open: (url: string) => unknown
+  readErrors: (appId: string) => unknown
+  giveAppErrors: (appId: string) => unknown
+  closeErrors: (appId: string) => unknown
+  fixCi: (pullNumber: number) => unknown
+  ask: (sourceId: string) => unknown
+  toggle: (targetId: string) => unknown
+  confirm: () => unknown
+  cancel: () => unknown
+  dismiss: () => unknown
+  show: (isOpen: boolean) => unknown
+}
+
+export type Data = {
+  pulls: PullRequest[]
+  reviews: Review[]
+  appErrors: Record<string, AppErrors>
+  pipeline: Pipeline
+  view: View | null
+  mergedAt: number | null
+  confirm: Confirm | null
+  promotion: Promotion | null
+  note: string | null
+  isOpen: boolean
+  now: number
+}
+
+export type Steps = { ci: Step; build: Step; release: Step }
+
+// One width for every bar: three of them end each moving row, so they line up
+// whatever the row's name, text and buttons.
+const BAR = 64
+const STEP_NAMES = { ci: 'CI', build: 'Build', release: 'Release' }
+const STEP_STATES = { ok: 'done', running: 'in progress', failed: 'failed', waiting: 'to come' }
+
+/** A progress segment; the running one slides. */
+function bar({ Svg, Text }: UI, step: Step, alt: string) {
+  if (!Svg) return <Text>{{ ok: '━━━━━━━', running: '━━╺╺╺╺╺', failed: '✗✗✗✗✗✗✗', waiting: '╌╌╌╌╌╌╌' }[step]}</Text>
+  const slide =
+    step === 'running'
+      ? `<rect width="26" height="4" rx="2" fill="${PAINT.running}"><animate attributeName="x" values="-26;${BAR}" dur="1.4s" repeatCount="indefinite"/></rect>`
+      : ''
+  const fill = step === 'running' ? '#80808040' : PAINT[step]
+
+  return (
+    <Svg
+      source={svg(BAR, 4, `<rect width="${BAR}" height="4" rx="2" fill="${fill}"/>${slide}`)}
+      alt={alt}
+      width={BAR}
+      height={4}
+    />
+  )
+}
+
+function bars(ui: UI, steps: Steps) {
+  const { Box, Text } = ui
+
+  return (
+    <Box flexShrink={0} gap={1}>
+      {(['ci', 'build', 'release'] as const).map(name => (
+        <Box flexDirection="column" alignItems="center">
+          {bar(ui, steps[name], `${STEP_NAMES[name]} ${STEP_STATES[steps[name]]}`)}
+          <Text size="caption" dimColor={steps[name] !== 'failed'} color={steps[name] === 'failed' ? 'error' : undefined}>
+            {STEP_NAMES[name]}
+          </Text>
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
+export const isLive = (pull: PullRequest) => pull.state === 'open' || pull.state === 'draft'
+
+const isCreating = (review: Review) => review.status === 'pending' || review.status === 'creating'
+
+export const isDeploying = (view: View | null, reviews: Review[]) =>
+  Boolean(
+    view?.cards.some(isMoving) ||
+      reviews.some(one => isCreating(one) || (one.card && isMoving(one.card))),
+  )
+
+const stateOf = (card: Card): Step =>
+  isMoving(card)
+    ? 'running'
+    : card.deploy === 'failed' || hasCrashed(card)
+      ? 'failed'
+      : card.deploy === 'none'
+        ? 'waiting'
+        : 'ok'
+
+/** Where the deployment under way stands. */
+function stepsUnderWay(card: Card): Steps {
+  const commit = card.build?.commit ?? card.commit ?? ''
+  const steps = stepsOf(card, commit)
+  // A promotion releases without a build, and a config change redeploys the same commit.
+  const isReleaseOnly = card.deploy === 'releasing' && card.build?.status !== 'pending'
+  const ci = (commit === card.commit ? card.ci : card.buildCi)?.state
+
+  return {
+    // Heroku builds once the CI passed.
+    ci: ci ?? 'ok',
+    build: isReleaseOnly ? 'ok' : (steps?.build ?? 'ok'),
+    release: isReleaseOnly ? 'running' : (steps?.release ?? 'waiting'),
+  }
+}
+
+/** A pull request's way to its review app; null once nothing moves. */
+function stepsOfPull(pull: PullRequest, review: Review | undefined): Steps | null {
+  const card = review?.card
+  const isBuilding = card ? isMoving(card) : false
+  const isNew = review ? isCreating(review) : false
+  if (!isBuilding && !isNew && pull.ci !== 'running') return null
+  const ci: Step = pull.ci ?? 'waiting'
+  if (isBuilding) return { ...stepsUnderWay(card!), ci }
+
+  return { ci, build: isNew && ci === 'ok' ? 'running' : 'waiting', release: 'waiting' }
+}
+
+const errorList = (ui: UI, card: Card, errors: AppErrors, now: number, act: Actions) => {
+  const { Box, Text, Button } = ui
+  const head =
+    errors.state === 'loading'
+      ? 'Reading the logs…'
+      : errors.state === 'failed'
+        ? errors.note
+        : errors.count
+          ? `${plural(errors.count, 'error', 'errors')} in the last 1500 lines`
+          : 'No error in the last 1500 lines'
+  const where = (one: LogError) => [one.source, one.at && ago(one.at, now)].filter(Boolean).join(' · ')
+
+  return (
+    <Box flexDirection="column" paddingX={3}>
+      <Box gap={1} alignItems="center">
+        <Text size="caption" color={errors.state === 'failed' ? 'error' : undefined}>{head}</Text>
+        {errors.last.length > 0 && (
+          <Button key={`give-${card.id}`} plain label={`${GIVE}Give to Claude`} onPress={() => act.giveAppErrors(card.id)} />
+        )}
+        {errors.state !== 'loading' && (
+          <Button key={`close-${card.id}`} plain dimColor label="Close" onPress={() => act.closeErrors(card.id)} />
+        )}
+      </Box>
+      {errors.last.map(one => (
+        <Text size="caption" color="error" wrap="truncate-end">{`${where(one)}: ${one.text}`}</Text>
+      ))}
+    </Box>
+  )
+}
+
+const crashedFact = (card: Card) =>
+  hasCrashed(card) && {
+    text: `${card.dynos.filter(one => one.crashed).map(one => one.type).join(', ')} crashed`,
+    tone: 'error' as const,
+  }
+
+const logsButton = ({ Button }: UI, card: Card, data: Data, act: Actions) =>
+  !data.appErrors[card.id] && (
+    <Button key={`errors-${card.id}`} plain dimColor label={`${LOGS}Logs`} onPress={() => act.readErrors(card.id)} />
+  )
+
+const isReviewReady = (review: Review | undefined) =>
+  review?.status === 'created' && review.card !== null && !isMoving(review.card) && review.card.deploy === 'ok'
+
+const isReviewBroken = (review: Review | undefined) =>
+  review?.status === 'errored' ||
+  Boolean(review?.card && (review.card.deploy === 'failed' || hasCrashed(review.card)))
+
+type Drawn = Row & { steps?: Steps | null }
+
+/** A row whose deployment moves ends with its three bars. */
+const drawn = (ui: UI, { steps, ...row }: Drawn, nameWidth: number) =>
+  line(ui, { ...row, end: steps && bars(ui, steps) }, nameWidth)
+
+function pullRow(ui: UI, pull: PullRequest, data: Data, act: Actions): Drawn {
+  const { Button } = ui
+  const review = data.reviews.find(one => one.pr === pull.number)
+  const card = review?.card
+  const isBroken = isReviewBroken(review)
+  const steps = stepsOfPull(pull, review)
+
+  return {
+    key: `pr-${pull.number}`,
+    name: `PR #${pull.number}`,
+    onName: () => act.open(pull.url),
+    state: pull.ci === 'failed' || isBroken ? 'failed' : steps ? 'running' : pull.ci === 'ok' || isReviewReady(review) ? 'ok' : 'waiting',
+    facts: [
+      pull.ci === 'failed' && { text: `CI failed${pull.failing[0] ? `: ${pull.failing[0].name}` : ''}`, tone: 'error' },
+      isBroken && { text: 'review app failed', tone: 'error' },
+      card && crashedFact(card),
+      review && isCreating(review) && { text: 'review app being created', tone: 'warning' },
+      data.view && !review && { text: 'no review app' },
+      pull.state === 'draft' && { text: 'draft' },
+      { text: pull.title },
+    ],
+    actions: [
+      pull.failing.length > 0 && (
+        <Button key={`fix-${pull.number}`} plain label={`${FIX}Fix CI`} onPress={() => act.fixCi(pull.number)} />
+      ),
+      card && logsButton(ui, card, data, act),
+      card && isReviewReady(review) && (
+        <Button key={`open-${card.id}`} plain label={`${OPEN}Review app`} onPress={() => act.open(card.url)} />
+      ),
+    ],
+    steps,
+    below: card && data.appErrors[card.id] && errorList(ui, card, data.appErrors[card.id]!, data.now, act),
+  }
+}
+
+const GATE: Record<Verdict['state'], { icon: Status; tone: Tone }> = {
+  ready: { icon: 'ok', tone: 'success' },
+  waiting: { icon: 'running', tone: 'warning' },
+  failed: { icon: 'failed', tone: 'error' },
+  unknown: { icon: 'warning', tone: 'warning' },
+}
+
+const firstStage = (view: View) => STAGES.slice(1).find(stage => view.cards.some(one => one.stage === stage))
+
+/** The verdict on an app's code, a merge still waiting for its build included. */
+function verdictOf(card: Card, data: Data): Verdict | null {
+  if (!data.view) return null
+  // Heroku waits for the CI of the merge before it builds: nothing shows on the app yet.
+  if (data.mergedAt !== null && card.stage === firstStage(data.view) && !isMoving(card))
+    return { state: 'waiting', text: 'Wait: merged, build expected' }
+
+  return gateOf(card, data.view.cards, data.view.main)
+}
+
+function promoteButton({ Button }: UI, card: Card, data: Data, act: Actions) {
+  if (card.targets.length === 0 || data.promotion?.state === 'pending') return null
+  const verdict = verdictOf(card, data)
+  const isForced = verdict !== null && verdict.state !== 'ready'
+
+  return (
+    <Button
+      key={`promote-${card.id}`}
+      variant={isForced ? undefined : 'primary'}
+      plain={isForced || undefined}
+      label={`${PROMOTE}${isForced ? 'Force' : 'Promote'}`}
+      onPress={() => act.ask(card.id)}
+    />
+  )
+}
+
+function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
+  const { Button } = ui
+  const isAwaited = data.mergedAt !== null && data.view !== null && card.stage === firstStage(data.view) && !isMoving(card)
+  const steps: Steps | null = isMoving(card)
+    ? stepsUnderWay(card)
+    : isAwaited
+      ? { ci: 'running', build: 'waiting', release: 'waiting' }
+      : null
+  const late = card.behind?.ahead ?? 0
+  const feeder = data.view && feederOf(card, data.view.cards)
+  const gate = verdictOf(card, data)
+  // A green stage with nothing to promote says nothing.
+  const shown = gate && (card.targets.length > 0 || gate.state !== 'ready') ? gate : null
+
+  return {
+    key: card.id,
+    name: card.name,
+    onName: () => act.open(`https://dashboard.heroku.com/apps/${card.name}`),
+    state: hasCrashed(card) ? 'failed' : shown ? GATE[shown.state].icon : stateOf(card),
+    facts: [
+      shown && { text: shown.text, tone: GATE[shown.state].tone },
+      !shown && card.deploy === 'failed' && { text: 'deploy failed', tone: 'error' },
+      !shown && crashedFact(card),
+      { text: card.commit ? short(isMoving(card) ? (card.build?.commit ?? card.commit) : card.commit) : 'never deployed' },
+      late > 0 && { text: `${plural(late, 'commit', 'commits')} behind`, tone: 'warning' },
+      !steps && card.deployedAt !== null && { text: ago(card.deployedAt, data.now) },
+    ],
+    // The same order on every row: “Open” ends it, so they line up.
+    actions: [
+      promoteButton(ui, card, data, act),
+      late > 0 && card.commit && feeder?.commit && (
+        <Button
+          key={`diff-${card.id}`}
+          plain
+          label={`${DIFF}Diff`}
+          onPress={() => act.open(compareUrl(data.pipeline.repo, card.commit!, feeder.commit!))}
+        />
+      ),
+      logsButton(ui, card, data, act),
+      <Button key={`open-${card.id}`} plain label={`${OPEN}Open`} onPress={() => act.open(card.url)} />,
+    ],
+    steps,
+    below: data.appErrors[card.id] && errorList(ui, card, data.appErrors[card.id]!, data.now, act),
+  }
+}
+
+/** Nothing moves, fails or waits for the person: one line says it all. */
+export function isCalm(data: Data) {
+  const { view, pulls, reviews } = data
+  if (!view || data.note || data.confirm || data.promotion || data.mergedAt !== null) return false
+  if (Object.keys(data.appErrors).length > 0) return false
+  if (pulls.some(pull => pull.ci === 'failed' || stepsOfPull(pull, reviews.find(one => one.pr === pull.number))))
+    return false
+  if (reviews.some(review => isReviewBroken(review))) return false
+
+  return !view.cards.some(card => {
+    const verdict = gateOf(card, view.cards, view.main)
+
+    return (
+      isMoving(card) ||
+      card.deploy === 'failed' ||
+      hasCrashed(card) ||
+      verdict?.state === 'waiting' ||
+      verdict?.state === 'failed'
+    )
+  })
+}
+
+function summaryRow(ui: UI, view: View, data: Data, act: Actions): Row {
+  const { Button } = ui
+  const first = view.cards.find(card => card.stage === firstStage(view))
+  const production = view.cards.filter(card => card.stage === 'production' && card.id !== first?.id)
+  const late = Math.max(0, ...production.map(card => card.behind?.ahead ?? 0))
+  const ready = data.reviews.filter(review => isReviewReady(review) && data.pulls.some(one => one.number === review.pr))
+
+  return {
+    key: 'summary',
+    state: 'ok',
+    name: 'All green',
+    onName: () => act.open(`https://dashboard.heroku.com/pipelines/${data.pipeline.id}`),
+    facts: [
+      ...data.pulls.map(pull => ({
+        text: ready.some(one => one.pr === pull.number) ? `PR #${pull.number} ready` : `PR #${pull.number}`,
+      })),
+      first && { text: `${STAGE_LABELS[first.stage].toLowerCase()} ${short(first.commit)}` },
+      production.length > 0 &&
+        (late > 0
+          ? { text: `production ${plural(late, 'commit', 'commits')} behind`, tone: 'warning' as const }
+          : { text: 'production up to date' }),
+    ],
+    actions: [
+      ready.length === 1 && (
+        <Button key={`open-${ready[0]!.card!.id}`} plain label={`${OPEN}Review app`} onPress={() => act.open(ready[0]!.card!.url)} />
+      ),
+      first && promoteButton(ui, first, data, act),
+      <Button key="show" plain label={`${SHOW}Details`} onPress={() => act.show(true)} />,
+    ],
+  }
+}
+
+/** The promotion about to be sent: what ships, where to, and why it would be forced. */
+function confirmCard(ui: UI, confirm: Confirm, now: number, act: Actions) {
+  const { Box, Text, Button } = ui
+  const picked = confirm.targets.filter(target => target.picked)
+  const alerts = [
+    ...confirm.warnings,
+    ...picked
+      .filter(target => target.missing > 0)
+      .map(target => `${target.name} loses ${plural(target.missing, 'commit', 'commits')} the source does not have.`),
+  ]
+
+  return (
+    <Box flexDirection="column" borderStyle="round" borderColor={LINE} backgroundColor={CARD} paddingX={1} gap={1}>
+      <Box justifyContent="space-between" alignItems="center" gap={1}>
+        <Box gap={1} alignItems="center">
+          <Text weight="bold">{confirm.route}</Text>
+          <Text mono size="caption" dimColor>{short(confirm.commit)}</Text>
+        </Box>
+        {confirm.diffUrl && <Button key="diff" plain label={`${DIFF}Diff`} onPress={() => act.open(confirm.diffUrl!)} />}
+      </Box>
+      {alerts.length > 0 && (
+        <Box flexDirection="column" backgroundColor={ALERT} paddingX={1}>
+          {alerts.map(text => (
+            <Text size="caption" color="error">{text}</Text>
+          ))}
+        </Box>
+      )}
+      <Box flexDirection="column">
+        {confirm.changes.length === 0 && <Text size="caption" dimColor>Change list unavailable.</Text>}
+        {confirm.changes.slice(0, 6).map(change => (
+          <Box gap={1}>
+            <Box width={7} flexShrink={0}>
+              <Text mono size="caption" dimColor>{change.number ? `#${change.number}` : '—'}</Text>
+            </Box>
+            <Box flexGrow={1} flexShrink={1} width={0}>
+              <Text size="caption" wrap="truncate-end">{change.title}</Text>
+            </Box>
+            {change.at && <Text size="caption" dimColor>{ago(change.at, now)}</Text>}
+          </Box>
+        ))}
+        {confirm.changes.length > 6 && <Text size="caption" dimColor>{`and ${confirm.changes.length - 6} more`}</Text>}
+      </Box>
+      {confirm.error && <Text size="caption" color="error">{confirm.error}</Text>}
+      <Box justifyContent="space-between" alignItems="center" flexWrap="wrap" gap={1}>
+        <Box gap={1} flexWrap="wrap">
+          {confirm.targets.map(target => (
+            <Button
+              key={`pick-${target.id}`}
+              plain={target.picked ? undefined : true}
+              dimColor={!target.picked}
+              label={`${target.picked ? '\u2713' : '\u25CB'}\u2002${target.name}`}
+              onPress={() => act.toggle(target.id)}
+            />
+          ))}
+        </Box>
+        <Box gap={1} alignItems="center">
+          <Button key="cancel" plain label="Cancel" onPress={() => act.cancel()} />
+          {picked.length > 0 && (
+            <Button
+              key="confirm"
+              variant="primary"
+              label={`${PROMOTE}${confirm.warnings.length ? 'Force' : 'Promote'}`}
+              onPress={() => act.confirm()}
+            />
+          )}
+        </Box>
+      </Box>
+    </Box>
+  )
+}
+
+const PROMOTION = { pending: 'Promoting', succeeded: 'Promoted', failed: 'Promotion failed:' }
+const STEP_OF = { pending: 'running', succeeded: 'ok', failed: 'failed' } as const
+
+/** Where a promotion stands, one app a line: Heroku says no more than that. */
+function promotionCard(ui: UI, promotion: Promotion, act: Actions) {
+  const { Box, Text, Button } = ui
+
+  return (
+    <Box flexDirection="column" borderStyle="round" borderColor={LINE} backgroundColor={CARD} paddingX={1}>
+      <Box justifyContent="space-between" alignItems="center" gap={1}>
+        <Text weight="semibold">{`${PROMOTION[promotion.state]} ${short(promotion.commit)}`}</Text>
+        {promotion.state !== 'pending' && (
+          <Button key="dismiss" plain dimColor label="Close" onPress={() => act.dismiss()} />
+        )}
+      </Box>
+      {promotion.targets.map(target => (
+        <Box alignItems="center" gap={1}>
+          {icon(ui, STEP_OF[target.state])}
+          <Box flexGrow={1}>
+            <Text size="caption">{target.name}</Text>
+          </Box>
+          {bar(ui, STEP_OF[target.state], `${target.name} ${target.state}`)}
+        </Box>
+      ))}
+      {promotion.error && <Text size="caption" color="error">{promotion.error}</Text>}
+    </Box>
+  )
+}
+
+/** The session's review apps, then each stage of the pipeline, framed apart. */
+function stageGroups(ui: UI, data: Data, act: Actions) {
+  const cards = data.view?.cards ?? []
+  // One name column for all rows, so that what follows lines up.
+  const nameWidth = Math.min(28, Math.max(NAME, ...cards.map(card => card.name.length + 1)))
+
+  return STAGES.map(stage => {
+    const rows =
+      stage === 'review'
+        ? data.pulls.map(pull => pullRow(ui, pull, data, act))
+        : cards.filter(card => card.stage === stage).map(card => appRow(ui, card, data, act))
+
+    return (
+      rows.length > 0 &&
+      group(ui, stage, STAGE_LABELS[stage], rows.map(row => drawn(ui, row, nameWidth)))
+    )
+  })
+}
+
+export function band(ui: UI, data: Data, act: Actions) {
+  const { Box, Text, Button } = ui
+  const { view, confirm, promotion, note, isOpen } = data
+  if (confirm) return confirmCard(ui, confirm, data.now, act)
+  const isQuiet = isCalm(data)
+
+  return (
+    <Box flexDirection="column">
+      {note && <Text size="caption" color="error" wrap="truncate-end">{note}</Text>}
+      {promotion && promotionCard(ui, promotion, act)}
+      {!view && group(ui, 'reading', 'Heroku', <Text size="caption" dimColor>Reading Heroku…</Text>)}
+      {view && isQuiet && !isOpen ? group(ui, 'quiet', 'Heroku', line(ui, summaryRow(ui, view, data, act))) : null}
+      {view && !(isQuiet && !isOpen) ? stageGroups(ui, data, act) : null}
+      {isQuiet && isOpen && (
+        <Box justifyContent="flex-end">
+          <Button key="hide" plain dimColor label={`${HIDE}Hide`} onPress={() => act.show(false)} />
+        </Box>
+      )}
+    </Box>
+  )
+}

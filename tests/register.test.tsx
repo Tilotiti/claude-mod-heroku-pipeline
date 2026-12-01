@@ -1,0 +1,386 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+const release = (status: string, current: boolean, version: number) => ({
+  id: `r${version}`,
+  version,
+  status,
+  current,
+  created_at: `2026-11-30T10:0${version}:00Z`,
+  slug: { id: `slug${version}` },
+})
+
+const BAND = {
+  plugin: 'heroku-pipeline',
+  component: 'AbovePrompt',
+  surface: 'desktop',
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 20,
+    bodyColumns: 100,
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
+/** What a test changes about this computer. */
+type Here = {
+  /** Answers a command before the usual ones do; read at each run. */
+  answer?: (line: string) => string | undefined
+  /** The worker of the first production app crashed. */
+  isCrashed?: boolean
+  /** The conclusion of the pull requests' check. */
+  checks?: string
+  /** The Heroku CLI is not installed. */
+  isWithoutHeroku?: boolean
+}
+
+/** A computer and a Heroku with one staging app ahead of two production apps. */
+function world(on: On, here: Here = {}) {
+  const seen = {
+    posts: [] as unknown[],
+    opened: [] as string[],
+    toasts: [] as string[],
+    ran: [] as string[],
+    read: [] as string[],
+  }
+  const heroku = { build: '2026-11-30T10:00:00Z' }
+  const done = (stdout: string) => ({
+    value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: { command: 'heroku-pipeline' } }))
+  on('session.cwd', () => ({ value: '/r/shop' }))
+  on('session.repo', () => ({ value: { root: '/r', remote: 'git@github.com:me/shop.git', internal: false, name: null } }))
+  on('ui.open', (_, e) => {
+    seen.opened.push(e.id)
+
+    return { value: { isPlaced: true } }
+  })
+  on('session.id', () => ({ value: 'S1' }))
+  on('ui.toast', (_, e) => {
+    seen.toasts.push(JSON.stringify(e))
+
+    return { value: undefined }
+  })
+  on('process.run', (_, e) => {
+    const line = e.argv.join(' ')
+    seen.ran.push(line)
+    const answered = here.answer?.(line)
+    if (answered !== undefined) return done(answered)
+    if (here.isWithoutHeroku && line.includes('heroku'))
+      return { value: { ...done('').value, exitCode: 127, stderr: 'command not found: heroku' } }
+    if (line.includes('auth:token')) return done('token\n')
+    if (line.includes('logs -a'))
+      return done(
+        [
+          '2026-11-30T11:50:00+00:00 app[worker.1]: {"message":"boom","level_name":"CRITICAL","channel":"messenger","context":{"mail":"secret@example.com"}}',
+          '2026-11-30T11:51:00+00:00 app[web.1]: {"message":"fine","level_name":"INFO","channel":"app"}',
+        ].join('\n'),
+      )
+    if (line.includes('api graphql')) return done('{"commit":"newcommit","state":"SUCCESS"}')
+    // `gh pr view` alone reads the branch's pull request, number 7.
+    if (line.includes('pr view')) {
+      const number = Number(/pr view (\d+)/.exec(line)?.[1] ?? 7)
+
+      return done(
+        JSON.stringify({
+          number,
+          title: number === 7 ? 'A menu' : `Other ${number}`,
+          url: `https://github.com/me/shop/pull/${number}`,
+          state: number === 11 ? 'MERGED' : 'OPEN',
+          isDraft: false,
+          statusCheckRollup: [{ context: 'tests', state: here.checks ?? 'SUCCESS', targetUrl: 'https://ci/1' }],
+        }),
+      )
+    }
+
+    return done(
+      JSON.stringify({
+        ahead: 2,
+        missing: 0,
+        commits: [
+          { sha: 'mid', message: 'First change (#11)', at: '2026-11-30T09:00:00Z', parent: 'oldcommit' },
+          { sha: 'newcommit', message: 'Merge pull request #12 from me/x\n\nSecond change', at: '2026-11-30T10:00:00Z', parent: 'mid' },
+        ],
+      }),
+    )
+  })
+  on('http.fetch', (_, e) => {
+    const path = e.url.replace(/^https:\/\/[^/]+/, '')
+    const isStaging = path.startsWith('/apps/s')
+    seen.read.push(path)
+    let body: unknown = []
+    if (e.init?.method === 'POST') {
+      seen.posts.push(JSON.parse(String(e.init.body)))
+      body = { id: 'promo' }
+    } else if (path.endsWith('/formation'))
+      body = ['release', 'web', 'worker'].map(type => ({ type, quantity: type === 'release' ? 0 : 1 }))
+    else if (path.endsWith('/dynos'))
+      body = [
+        { type: 'web', state: 'up' },
+        { type: 'worker', state: here.isCrashed && path.startsWith('/apps/p1/') ? 'crashed' : 'up' },
+      ]
+    else if (path === '/pipelines') body = [{ id: 'P', name: 'shop' }]
+    else if (path === '/pipelines/P/repository') body = { repository: { name: 'me/shop' } }
+    else if (path === '/pipelines/P/review-apps')
+      body = [7, 9, 30].map(number => ({ pr_number: number, status: 'created', app: { id: `r${number}` } }))
+    else if (path === '/pipelines/P/pipeline-couplings')
+      body = [
+        { app: { id: 'r7' }, stage: 'review' },
+        { app: { id: 'r30' }, stage: 'review' },
+        { app: { id: 's' }, stage: 'staging' },
+        { app: { id: 'p1' }, stage: 'production' },
+        { app: { id: 'p2' }, stage: 'production' },
+      ]
+    else if (path.endsWith('/builds'))
+      body = [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
+    else if (path.endsWith('/releases'))
+      body = [{ ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging ? 'new' : 'old' } }]
+    else if (path.includes('/slugs/')) body = { commit: isStaging ? 'newcommit' : 'oldcommit' }
+    else if (path.endsWith('/promotion-targets')) body = [{ app: { id: 'p1' }, status: 'pending', error_message: null }]
+    else if (path.startsWith('/apps/'))
+      body = { name: `shop-${path.split('/')[2]}`, web_url: 'https://shop.example' }
+
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } }
+  })
+
+  return { seen, heroku }
+}
+
+
+const run = { command: 'heroku-pipeline', args: '', origin: { kind: 'person' }, presentation: {} } as never
+
+/** A session with its store, its clock and the band mounted. */
+async function opened($: Engine, on: On, here: Here = {}) {
+  mock.store(on)
+  const clock = mock.clock(on, { now: Date.parse('2026-11-30T12:00:00Z') })
+  const made = world(on, here)
+  await $.session.start({ cwd: '/r/shop', surface: 'desktop', isInteractive: true })
+  await $.command.run(run)
+  const ui = await $.ui.mount(BAND)
+
+  return { ...made, clock, ui }
+}
+
+/** A Bash call as Claude would make it; typed loosely, past the compiler's depth limit otherwise. */
+const bash = ($: Engine, command: string) =>
+  ($.tool as unknown as { call: (input: object) => Promise<unknown> }).call({ tool: 'Bash', command })
+
+/** Collects what the mod puts in the prompt box. */
+function prompts(on: On) {
+  const filled: string[] = []
+  on('prompt.fill', (_, e) => {
+    filled.push(`${e.mode}:${e.text}`)
+
+    return { isFilled: true }
+  })
+
+  return filled
+}
+
+test('a confirmed promotion shows what ships and posts the release read, to the picked apps only', async ($, on) => {
+  const { seen, ui } = await opened($, on)
+
+  await ui.press({ key: 'promote-s' })
+  expect(seen.posts).toEqual([])
+  for (const text of [/Staging → Production/, /^#12$/, /^Second change$/, /^First change$/])
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  await ui.press({ key: 'diff' })
+  expect(seen.ran).toContain('open -a Google Chrome https://github.com/me/shop/compare/oldcommit...newcommit')
+  await ui.press({ key: 'pick-p2' })
+  await ui.press({ key: 'confirm' })
+
+  expect(seen.posts).toEqual([
+    {
+      pipeline: { id: 'P' },
+      source: { app: { id: 's' }, release: { id: 'release-s' } },
+      targets: [{ app: { id: 'p1' } }],
+    },
+  ])
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a calm pipeline is one line, until Details unfolds it by stage', async ($, on) => {
+  const { seen, ui } = await opened($, on)
+
+  expect(await ui.find({ key: 'name-summary' })).toBeDefined()
+  expect(await ui.find({ key: 'name-s' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /production 2 commits behind/ })).toBeDefined()
+  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+
+  await ui.press({ key: 'show' })
+  for (const text of [/^Review apps$/, /^Staging$/, /^Production$/])
+    expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  for (const key of ['open-r7', 'open-s', 'diff-p1', 'errors-p1', 'name-pr-7', 'name-s']) await ui.press({ key })
+  for (const url of [
+    'https://shop.example',
+    'https://github.com/me/shop/compare/oldcommit...newcommit',
+    'https://github.com/me/shop/pull/7',
+    'https://dashboard.heroku.com/apps/shop-s',
+  ])
+    expect(seen.ran).toContain(`open -a Google Chrome ${url}`)
+  expect(seen.opened).toEqual([])
+
+  await ui.press({ key: 'close-p1' })
+  await ui.press({ key: 'hide' })
+  expect(await ui.find({ key: 'name-s' })).toBeUndefined()
+  await ui.unmount()
+  // The same line draws in a terminal.
+  const terminal = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await terminal.find({ key: 'show' })).toBeDefined()
+  await terminal.unmount()
+})
+
+test('a crashed process unfolds the band by itself', async ($, on) => {
+  const { ui } = await opened($, on, { isCrashed: true })
+
+  expect(await ui.find({ key: 'name-p1' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /worker crashed/ })).toBeDefined()
+  expect(await ui.find({ key: 'hide' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a failing pull request puts its checks in the prompt box, unsent', async ($, on) => {
+  const filled = prompts(on)
+  const { ui } = await opened($, on, { checks: 'FAILURE' })
+
+  expect(await ui.find({ type: 'Text', text: /CI failed: tests/ })).toBeDefined()
+  await ui.press({ key: 'fix-7' })
+
+  expect(filled.length).toBe(1)
+  expect(filled[0]).toMatch(/^insert:/)
+  expect(filled[0]).toMatch(/- tests https:\/\/ci\/1/)
+  await ui.unmount()
+})
+
+test('without the Heroku CLI the band stays hidden, and the command says why', async ($, on) => {
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+
+    return <Text>nothing</Text>
+  })
+  mock.store(on)
+  mock.clock(on)
+  world(on, { isWithoutHeroku: true })
+
+  await $.session.start({ cwd: '/r/shop', surface: 'desktop', isInteractive: true })
+  const answer = await $.command.run(run)
+  const ui = await $.ui.mount(BAND)
+
+  expect(await ui.find({ type: 'Text', text: /^nothing$/ })).toBeDefined()
+  expect(answer.text).toMatch(/command not found/)
+  await ui.unmount()
+})
+
+test('only the review apps of the pull requests the session acts on are read', async ($, on) => {
+  on('tool.call', () => ({ result: {} }))
+  const { seen, clock, ui } = await opened($, on)
+  await ui.press({ key: 'show' })
+  expect(await ui.find({ key: 'name-pr-9' })).toBeUndefined()
+
+  // Reading pull request 9 is not acting on it.
+  await bash($, 'gh pr diff 9')
+  await clock.advance(70_000)
+  expect(await ui.find({ key: 'name-pr-9' })).toBeUndefined()
+  expect(seen.read.filter(path => /^\/apps\/r(9|30)\b/.test(path))).toEqual([])
+
+  // Checking 9, and 11 which is merged already.
+  await bash($, 'gh pr checks 9 && gh pr checks 11')
+  await clock.advance(70_000)
+
+  expect(await ui.find({ key: 'name-pr-9' })).toBeDefined()
+  expect(await ui.find({ key: 'open-r9' })).toBeDefined()
+  expect(await ui.find({ key: 'name-pr-11' })).toBeUndefined()
+  expect(await ui.find({ key: 'name-pr-30' })).toBeUndefined()
+  expect(seen.read.filter(path => /^\/apps\/r30\b/.test(path))).toEqual([])
+  await ui.unmount()
+})
+
+test('a merge shows the build it waits for, on the first stage', async ($, on) => {
+  on('tool.call', () => ({ result: {} }))
+  const { heroku, clock, ui } = await opened($, on)
+
+  await bash($, 'gh pr merge 7 --merge')
+  await clock.advance(10_000)
+  expect(await ui.find({ type: 'Text', text: /build expected/ })).toBeDefined()
+
+  heroku.build = '2026-11-30T12:03:00Z'
+  await clock.advance(70_000)
+  expect(await ui.find({ type: 'Text', text: /build expected/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a new staging build is announced once', async ($, on) => {
+  const { seen, heroku, clock, ui } = await opened($, on)
+  await clock.advance(70_000)
+  expect(seen.toasts).toEqual([])
+
+  heroku.build = '2026-11-30T12:02:00Z'
+  await clock.advance(70_000)
+  expect(seen.toasts.length).toBe(1)
+  await ui.unmount()
+})
+
+test('an app logs are read on a press, and given without their context', async ($, on) => {
+  const filled = prompts(on)
+  const { seen, ui } = await opened($, on)
+  await ui.press({ key: 'show' })
+  expect(seen.ran.filter(line => line.includes('logs -a'))).toEqual([])
+
+  await ui.press({ key: 'errors-p1' })
+  expect(seen.ran).toContain('heroku logs -a shop-p1 -n 1500')
+  expect(await ui.find({ type: 'Text', text: /messenger: boom$/ })).toBeDefined()
+
+  await ui.press({ key: 'give-p1' })
+  expect(filled[0]).toMatch(/messenger: boom/)
+  expect(filled[0]).not.toMatch(/secret@example/)
+
+  await ui.press({ key: 'close-p1' })
+  expect(await ui.find({ type: 'Text', text: /boom/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+const HEAD = (state: string, commit = 'newcommit') => (line: string) =>
+  line.includes('api graphql') ? JSON.stringify({ commit, state }) : undefined
+
+test('a green head of main offers the promotion', async ($, on) => {
+  const { ui } = await opened($, on)
+
+  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+  await ui.press({ key: 'show' })
+  expect(await ui.find({ type: 'Text', text: /Ready for production/ })).toBeDefined()
+  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+  await ui.press({ key: 'promote-s' })
+  expect(await ui.find({ key: 'confirm', text: /Promote/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a red head of main leaves the forced promotion alone, with its reason', async ($, on) => {
+  const { seen, ui } = await opened($, on, { answer: HEAD('FAILURE', 'broken99') })
+
+  expect(await ui.find({ type: 'Text', text: /main CI failed on broken9/ })).toBeDefined()
+  expect(await ui.find({ key: 'promote-s', text: /Force/ })).toBeDefined()
+  await ui.press({ key: 'promote-s' })
+  expect(await ui.find({ type: 'Text', text: /broken9 stays out of this promotion/ })).toBeDefined()
+  expect(seen.posts).toEqual([])
+  await ui.press({ key: 'confirm' })
+  expect(seen.posts.length).toBe(1)
+  await ui.unmount()
+})
+
+test('the press reads main again: a merge since the last look is told', async ($, on) => {
+  const here: Here = {}
+  const { ui } = await opened($, on, here)
+  here.answer = HEAD('PENDING', 'later555')
+
+  await ui.press({ key: 'promote-s' })
+
+  expect(await ui.find({ type: 'Text', text: /main CI running/ })).toBeDefined()
+  expect(await ui.find({ key: 'confirm', text: /Force/ })).toBeDefined()
+  await ui.unmount()
+})
+
