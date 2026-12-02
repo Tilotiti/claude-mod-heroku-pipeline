@@ -39,6 +39,8 @@ type Here = {
   isWithoutHeroku?: boolean
   /** What Heroku says of a promotion, by target app; the first production app pending without it. */
   promoted?: Record<string, { status: string; error: string | null }>
+  /** A path Heroku answers with an error. */
+  refused?: string
   /** Called when Heroku lists the apps of the pipeline: a test moves its clock there. */
   onRead?: () => unknown
 }
@@ -119,6 +121,7 @@ function world(on: On, here: Here = {}) {
     const path = e.url.replace(/^https:\/\/[^/]+/, '')
     const isStaging = path.startsWith('/apps/s')
     seen.read.push(path)
+    if (path === here.refused) return { value: { status: 500, ok: false, headers: {}, text: '{"message":"down"}' } }
     let body: unknown = []
     if (e.init?.method === 'POST') {
       seen.posts.push(JSON.parse(String(e.init.body)))
@@ -284,6 +287,24 @@ test('a failure cannot be closed while Heroku still releases another app', async
   expect(seen.toasts.join()).toContain('Heroku promotion failed')
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
   expect(await ui.find({ key: 'dismiss-p1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Heroku refusing the review apps or the promotion does not hold the other read', async ($, on) => {
+  const here: Here = { promoted: { p1: { status: 'pending', error: null } } }
+  const { seen, clock, ui } = await promoted($, on, here)
+  const reviewApps = () => seen.read.filter(path => path === '/pipelines/P/review-apps').length
+
+  const before = reviewApps()
+  here.refused = '/pipeline-promotions/promo/promotion-targets'
+  await clock.advance(10_000)
+  expect(reviewApps()).toBe(before + 1)
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  here.refused = '/pipelines/P/review-apps'
+  here.promoted!.p1!.status = 'succeeded'
+  await clock.advance(10_000)
+  expect(seen.toasts.join()).toContain('Heroku promotion done')
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
   await ui.unmount()
 })
 

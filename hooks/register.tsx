@@ -176,12 +176,17 @@ async function refresh($: EngineInterface, maxAge: number) {
       return view
     }
     await announce($, pipeline, await show(maxAge))
-    const reviews = await loadReviews($, pipeline, (await read($, pullsAtom)).map(one => one.number))
-    await update($, reviewsAtom, () => reviews)
+    // Heroku may refuse one of these and answer the other: neither waits for the other.
+    const [reviews, hasPromoted] = await Promise.allSettled([
+      loadReviews($, pipeline, (await read($, pullsAtom)).map(one => one.number)),
+      followPromotion($),
+    ])
+    if (reviews.status === 'fulfilled') await update($, reviewsAtom, () => reviews.value)
+    // A promotion that just ended changed its apps after the read above: read them again.
+    if (hasPromoted.status === 'fulfilled' && hasPromoted.value) await show(0)
+    const refused = [reviews, hasPromoted].find(one => one.status === 'rejected')
+    if (refused) throw refused.reason
     await update($, noteAtom, () => null)
-    // Last: if Heroku refuses this call, the rows above are read all the same.
-    // A promotion that just ended changed its apps after that read: read them again.
-    if (await followPromotion($)) await show(0)
   } catch (error) {
     await update($, noteAtom, () => reasonOf(error))
   }
