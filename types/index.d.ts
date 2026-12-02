@@ -77,12 +77,13 @@ export type Confirm = {
   error: string | null
 }
 
+/** A promotion under way or failed: one that went through leaves nothing, the rows say it. */
 export type Promotion = {
   id: string
   commit: string
-  targets: { id: string; name: string; state: 'pending' | 'succeeded' | 'failed' }[]
-  state: 'pending' | 'succeeded' | 'failed'
-  error: string | null
+  /** `error` is Heroku's reason, on a failed target. */
+  targets: { id: string; name: string; state: 'pending' | 'succeeded' | 'failed'; error: string | null }[]
+  state: 'pending' | 'failed'
 }
 
 export type LogError = { at: string | null; source: string; text: string }

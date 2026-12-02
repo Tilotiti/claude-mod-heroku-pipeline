@@ -46,6 +46,10 @@ confirmation says what stays out. The confirmation lists the pull requests that 
 diff on GitHub and lets you untick an app. Only a press on “Promote” or “Force” in it starts a
 promotion.
 
+A running promotion adds no line. The row of each app that receives it reads “Promoting” with the commit,
+then shows that commit once Heroku released it. If Heroku refuses, a line under the row gives
+Heroku's reason until you press “Close”.
+
 ## Heroku CI
 
 The band reads the pipeline's Heroku CI runs as well as GitHub's checks, since GitHub may hear of a
