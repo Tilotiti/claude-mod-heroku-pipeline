@@ -63,9 +63,10 @@ export type Data = {
   now: number
 }
 
-export type Steps = { ci: Step; build: Step; release: Step }
+/** The steps a deployment goes through: a step it skips has no bar. */
+export type Steps = { ci?: Step; build?: Step; release: Step }
 
-// One width for every bar: three of them end each moving row, so they line up
+// One width for every bar: they end each moving row, so the last ones line up
 // whatever the row's name, text and buttons.
 const BAR = 64
 const STEP_NAMES = { ci: 'CI', build: 'Build', release: 'Release' }
@@ -95,14 +96,20 @@ function bars(ui: UI, steps: Steps) {
 
   return (
     <Box flexShrink={0} gap={1}>
-      {(['ci', 'build', 'release'] as const).map(name => (
-        <Box flexDirection="column" alignItems="center">
-          {bar(ui, steps[name], `${STEP_NAMES[name]} ${STEP_STATES[steps[name]]}`)}
-          <Text size="caption" dimColor={steps[name] !== 'failed'} color={steps[name] === 'failed' ? 'error' : undefined}>
-            {STEP_NAMES[name]}
-          </Text>
-        </Box>
-      ))}
+      {(['ci', 'build', 'release'] as const).map(name => {
+        const step = steps[name]
+
+        return (
+          step && (
+            <Box flexDirection="column" alignItems="center">
+              {bar(ui, step, `${STEP_NAMES[name]} ${STEP_STATES[step]}`)}
+              <Text size="caption" dimColor={step !== 'failed'} color={step === 'failed' ? 'error' : undefined}>
+                {STEP_NAMES[name]}
+              </Text>
+            </Box>
+          )
+        )
+      })}
     </Box>
   )
 }
@@ -127,7 +134,7 @@ const stateOf = (card: Card): Step =>
         : 'ok'
 
 /** Where the deployment under way stands. */
-function stepsUnderWay(card: Card): Steps {
+function stepsUnderWay(card: Card): Required<Steps> {
   const commit = card.build?.commit ?? card.commit ?? ''
   const steps = stepsOf(card, commit)
   // A promotion releases without a build, and a config change redeploys the same commit.
@@ -307,18 +314,19 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
   // The head of the branch this stage will receive, while it holds an older commit.
   const coming =
     main && data.view && card.stage === firstStage(data.view) && main.commit !== card.commit ? main : null
-  // A promotion releases a slug already built and tested.
+  const feeder = data.view && feederOf(card, data.view.cards)
+  // A promotion copies a slug already built: its release alone runs.
+  // The CI gates the first stage: a stage fed by promotion never waits for one.
   const steps: Steps | null = isPromoting
-    ? { ci: 'ok', build: 'ok', release: 'running' }
+    ? { release: 'running' }
     : isMoving(card)
-      ? stepsUnderWay(card)
+      ? { ...stepsUnderWay(card), ...(feeder ? { ci: undefined } : {}) }
       : coming?.ci === 'running' || coming?.ci === 'failed'
         ? { ci: coming.ci, build: 'waiting', release: 'waiting' }
         : isAwaited
           ? { ci: 'running', build: 'waiting', release: 'waiting' }
           : null
   const late = card.behind?.ahead ?? 0
-  const feeder = data.view && feederOf(card, data.view.cards)
   const gate = verdictOf(card, data)
   // A green stage with nothing to promote says nothing.
   const shown = gate && (card.targets.length > 0 || gate.state !== 'ready') ? gate : null

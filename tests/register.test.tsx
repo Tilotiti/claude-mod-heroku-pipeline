@@ -39,6 +39,8 @@ type Here = {
   isWithoutHeroku?: boolean
   /** What Heroku says of a promotion, by target app; the first production app pending without it. */
   promoted?: Record<string, { status: string; error: string | null }>
+  /** The id of an app whose newest release still runs its release phase. */
+  releasing?: string
   /** A path Heroku answers with an error. */
   refused?: string
   /** Called when Heroku lists the apps of the pipeline: a test moves its clock there. */
@@ -152,7 +154,10 @@ function world(on: On, here: Here = {}) {
     else if (path.endsWith('/builds'))
       body = [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
     else if (path.endsWith('/releases'))
-      body = [{ ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } }]
+      body = [
+        ...(path.split('/')[2] === here.releasing ? [release('pending', false, 2)] : []),
+        { ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } },
+      ]
     else if (path.includes('/slugs/')) body = { commit: path.endsWith('/new') ? 'newcommit' : 'oldcommit' }
     else if (path.endsWith('/promotion-targets')) {
       const said = Object.entries(here.promoted ?? { p1: { status: 'pending', error: null } })
@@ -221,6 +226,9 @@ test('a confirmed promotion shows what ships and posts the release read, to the 
   ])
   // The app that receives the promotion says so on its own row.
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  // A promotion runs no CI and no build: its release has the only bar.
+  expect(await ui.find({ type: 'Text', text: /^Release$/ })).toBeDefined()
+  for (const text of [/^CI$/, /^Build$/]) expect(await ui.find({ type: 'Text', text })).toBeUndefined()
   expect(await ui.find({ key: 'promote-s' })).toBeUndefined()
   await ui.press({ key: 'fold' })
   expect(await ui.find({ key: 'name-summary', text: /In progress/ })).toBeDefined()
@@ -305,6 +313,18 @@ test('Heroku refusing the review apps or the promotion does not hold the other r
   await clock.advance(10_000)
   expect(seen.toasts.join()).toContain('Heroku promotion done')
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a release shows a CI bar on the stage the CI gates, and none on a stage fed by promotion', async ($, on) => {
+  const here: Here = { releasing: 's' }
+  const { ui } = await opened($, on, here)
+
+  for (const text of [/^CI$/, /^Build$/, /^Release$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  here.releasing = 'p1'
+  await $.command.run(run)
+  expect(await ui.find({ type: 'Text', text: /^CI$/ })).toBeUndefined()
+  for (const text of [/^Build$/, /^Release$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
   await ui.unmount()
 })
 
