@@ -2,7 +2,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { App, Card, Dyno, Gap, Main, Pipeline, PullRequest, Review, Stage, View } from '../types'
-import { STAGES, changesOf, checkOf, deployState, feederOf, lastRuns, mainWith, targetsOf } from './pipeline'
+import { STAGES, changesOf, checkOf, deployState, feederOf, isReleaseOf, lastRuns, mainWith, targetsOf } from './pipeline'
 import type { Build, Commit, Release, TestRun } from './pipeline'
 import { ciOf, failingOf } from './parse'
 import { sh } from './shell'
@@ -121,7 +121,13 @@ async function appOf($: EngineInterface, coupling: Coupling): Promise<App> {
     deployedAt: current?.created_at ?? null,
     deploy: deployState(releases, build),
     build: build
-      ? { id: build.id, commit: build.source_blob?.version ?? null, status: build.status, at: build.created_at }
+      ? {
+          id: build.id,
+          commit: build.source_blob?.version ?? null,
+          status: build.status,
+          at: build.created_at,
+          isReleasing: isReleaseOf(build, releases),
+        }
       : null,
   }
 }

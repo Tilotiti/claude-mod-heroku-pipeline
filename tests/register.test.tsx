@@ -39,6 +39,11 @@ type Here = {
   isWithoutHeroku?: boolean
   /** What Heroku says of a promotion, by target app; the first production app pending without it. */
   promoted?: Record<string, { status: string; error: string | null }>
+  /** The id of an app that releases its slug in place once more, as a config change does. */
+  releasing?: string
+  /** The id of an app Heroku builds a newer commit for; `isBuilt` once that build ended and its release phase runs. */
+  building?: string
+  isBuilt?: boolean
   /** A path Heroku answers with an error. */
   refused?: string
   /** Called when Heroku lists the apps of the pipeline: a test moves its clock there. */
@@ -150,9 +155,26 @@ function world(on: On, here: Here = {}) {
       ]
     }
     else if (path.endsWith('/builds'))
-      body = [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
+      body =
+        path.split('/')[2] === here.building
+          ? [
+              {
+                id: 'b2',
+                status: here.isBuilt ? 'succeeded' : 'pending',
+                created_at: '2026-11-30T11:30:00Z',
+                source_blob: { version: 'nextcommit' },
+                slug: here.isBuilt ? { id: 'next' } : null,
+              },
+            ]
+          : [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' }, slug: { id: 'new' } }]
     else if (path.endsWith('/releases'))
-      body = [{ ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } }]
+      body = [
+        ...(path.split('/')[2] === here.releasing
+          ? [{ ...release('pending', false, 2), slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } }]
+          : []),
+        ...(path.split('/')[2] === here.building && here.isBuilt ? [{ ...release('pending', false, 2), slug: { id: 'next' } }] : []),
+        { ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } },
+      ]
     else if (path.includes('/slugs/')) body = { commit: path.endsWith('/new') ? 'newcommit' : 'oldcommit' }
     else if (path.endsWith('/promotion-targets')) {
       const said = Object.entries(here.promoted ?? { p1: { status: 'pending', error: null } })
@@ -182,6 +204,13 @@ async function opened($: Engine, on: On, here: Here = {}) {
   const ui = await $.ui.mount(BAND)
 
   return { ...made, clock, ui }
+}
+
+/** The steps the bar of a row shows, as a screen reader says them; undefined for a row without a bar. */
+async function stepsOn(ui: Awaited<ReturnType<typeof opened>>['ui'], id: string) {
+  const bar = (await ui.find({ key: `steps-${id}` }))?.children[0] as { props: { alt?: string } } | undefined
+
+  return bar?.props.alt
 }
 
 /** A Bash call as Claude would make it; typed loosely, past the compiler's depth limit otherwise. */
@@ -221,6 +250,9 @@ test('a confirmed promotion shows what ships and posts the release read, to the 
   ])
   // The app that receives the promotion says so on its own row.
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  // A promotion runs no CI and no build: the bar has its release alone.
+  expect(await stepsOn(ui, 'p1')).toBe('Release in progress')
+  expect(await stepsOn(ui, 'p2')).toBeUndefined()
   expect(await ui.find({ key: 'promote-s' })).toBeUndefined()
   await ui.press({ key: 'fold' })
   expect(await ui.find({ key: 'name-summary', text: /In progress/ })).toBeDefined()
@@ -305,6 +337,33 @@ test('Heroku refusing the review apps or the promotion does not hold the other r
   await clock.advance(10_000)
   expect(seen.toasts.join()).toContain('Heroku promotion done')
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the bar of a deployment has a segment for each step that happens', async ($, on) => {
+  const here: Here = { building: 's' }
+  const { ui } = await opened($, on, here)
+  const steps = (id: string) => stepsOn(ui, id)
+
+  // The CI gates the first stage; the caption names the step under way.
+  expect(await steps('s')).toBe('CI done, Build in progress, Release to come')
+  expect(await ui.find({ type: 'Text', text: /^Build$/ })).toBeDefined()
+  for (const text of [/^CI$/, /^Release$/]) expect(await ui.find({ type: 'Text', text })).toBeUndefined()
+  // A build on a stage fed by promotion waits for no CI.
+  here.building = 'p1'
+  await $.command.run(run)
+  expect(await steps('s')).toBeUndefined()
+  expect(await steps('p1')).toBe('Build in progress, Release to come')
+  // The build ended: its own release phase keeps the segment of the build.
+  here.isBuilt = true
+  await $.command.run(run)
+  expect(await steps('p1')).toBe('Build done, Release in progress')
+  // A config change releases the slug in place once more: no build runs, on any stage.
+  for (const id of ['p1', 's']) {
+    Object.assign(here, { building: undefined, isBuilt: false, releasing: id })
+    await $.command.run(run)
+    expect(await steps(id)).toBe('Release in progress')
+  }
   await ui.unmount()
 })
 
