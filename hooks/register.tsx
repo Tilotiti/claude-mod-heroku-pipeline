@@ -58,7 +58,12 @@ async function followPromotion($: EngineInterface) {
   const isPending = found.some(one => one.status === 'pending' && targets.some(target => target.id === one.app?.id))
   const hasFailed = targets.some(one => one.state === 'failed')
   // A promotion that went through leaves nothing behind: each app's row shows its new commit.
-  const next = isPending || hasFailed ? { ...promotion, targets, state: isPending ? ('pending' as const) : ('failed' as const) } : null
+  // Once it ended, the failures alone stay: a target Heroku never named must not read "Promoting" for ever.
+  const next = isPending
+    ? { ...promotion, targets }
+    : hasFailed
+      ? { ...promotion, targets: targets.filter(one => one.state === 'failed'), state: 'failed' as const }
+      : null
   // The person may have closed it, or sent another, while Heroku answered.
   await update($, promotionAtom, now => (now?.id === promotion.id ? next : now))
   if (!isPending) $.ui.toast(hasFailed ? 'Heroku promotion failed' : 'Heroku promotion done')
@@ -160,20 +165,23 @@ async function refresh($: EngineInterface, maxAge: number) {
     const now = await $.clock.now()
     lastLoad = now
     const key = `snapshot2:${pipeline.id}`
+    /** Shows the snapshot when it is younger than `age`, else what Heroku says now. */
     const show = async (age: number) => {
       const kept = (await $.store.get(key)) as View | undefined
-      const view = kept && now - kept.at < age ? kept : await loadView($, pipeline)
+      // No age, no snapshot: one stamped during this very read is not younger than `now`.
+      const view = kept && age > 0 && now - kept.at < age ? kept : await loadView($, pipeline)
       if (view !== kept) await $.store.set(key, view)
       await update($, viewAtom, () => view)
 
       return view
     }
     await announce($, pipeline, await show(maxAge))
-    // A promotion that just ended changed its apps after that read: read them again.
-    if (await followPromotion($)) await show(0)
     const reviews = await loadReviews($, pipeline, (await read($, pullsAtom)).map(one => one.number))
     await update($, reviewsAtom, () => reviews)
     await update($, noteAtom, () => null)
+    // Last: if Heroku refuses this call, the rows above are read all the same.
+    // A promotion that just ended changed its apps after that read: read them again.
+    if (await followPromotion($)) await show(0)
   } catch (error) {
     await update($, noteAtom, () => reasonOf(error))
   }

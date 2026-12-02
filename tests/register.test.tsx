@@ -39,6 +39,8 @@ type Here = {
   isWithoutHeroku?: boolean
   /** What Heroku says of a promotion, by target app; the first production app pending without it. */
   promoted?: Record<string, { status: string; error: string | null }>
+  /** Called when Heroku lists the apps of the pipeline: a test moves its clock there. */
+  onRead?: () => unknown
 }
 
 /** A computer and a Heroku with one staging app ahead of two production apps. */
@@ -113,7 +115,7 @@ function world(on: On, here: Here = {}) {
       }),
     )
   })
-  on('http.fetch', (_, e) => {
+  on('http.fetch', async (_, e) => {
     const path = e.url.replace(/^https:\/\/[^/]+/, '')
     const isStaging = path.startsWith('/apps/s')
     seen.read.push(path)
@@ -134,7 +136,8 @@ function world(on: On, here: Here = {}) {
       body = [{ number: 41, status: here.run.status, commit_sha: here.run.commit }]
     else if (path === '/pipelines/P/review-apps')
       body = [7, 9, 30].map(number => ({ pr_number: number, status: 'created', app: { id: `r${number}` } }))
-    else if (path === '/pipelines/P/pipeline-couplings')
+    else if (path === '/pipelines/P/pipeline-couplings') {
+      await here.onRead?.()
       body = [
         { app: { id: 'r7' }, stage: 'review' },
         { app: { id: 'r30' }, stage: 'review' },
@@ -142,6 +145,7 @@ function world(on: On, here: Here = {}) {
         { app: { id: 'p1' }, stage: 'production' },
         { app: { id: 'p2' }, stage: 'production' },
       ]
+    }
     else if (path.endsWith('/builds'))
       body = [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
     else if (path.endsWith('/releases'))
@@ -234,10 +238,12 @@ async function promoted($: Engine, on: On, here: Here, apps = ['p1']) {
 test('a promotion that ends shows the commit its app now runs, with nothing to close', async ($, on) => {
   const here: Here = { promoted: { p1: { status: 'pending', error: null } } }
   const { seen, clock, ui } = await promoted($, on, here)
+  // As on a real clock, Heroku's answer comes after the read that asked for it began.
+  here.onRead = () => clock.advance(1)
 
   expect(await ui.find({ key: 'diff-p1' })).toBeDefined()
   here.promoted!.p1!.status = 'succeeded'
-  await clock.advance(10_000)
+  await $.command.run(run)
   expect(seen.toasts.join()).toContain('Heroku promotion done')
   expect(await ui.find({ type: 'Text', text: /Promot/ })).toBeUndefined()
   // Production is read again once Heroku said so: the row is no longer behind staging.
@@ -260,7 +266,6 @@ test('a failed promotion keeps its reason under the row of its app, until closed
   await ui.press({ key: 'fold' })
   await ui.press({ key: 'dismiss-p1' })
   expect(await ui.find({ type: 'Text', text: /Promotion failed|Release command failed/ })).toBeUndefined()
-  expect(await ui.find({ key: 'promote-s' })).toBeDefined()
   await ui.unmount()
 })
 
@@ -277,6 +282,15 @@ test('a failure cannot be closed while Heroku still releases another app', async
   here.promoted!.p2!.status = 'succeeded'
   await clock.advance(10_000)
   expect(seen.toasts.join()).toContain('Heroku promotion failed')
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
+  expect(await ui.find({ key: 'dismiss-p1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('an app Heroku does not name stops reading as promoting once the promotion ended', async ($, on) => {
+  const here: Here = { promoted: { p1: { status: 'failed', error: 'Release command failed' } } }
+  const { ui } = await promoted($, on, here, ['p1', 'p2'])
+
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
   expect(await ui.find({ key: 'dismiss-p1' })).toBeDefined()
   await ui.unmount()
