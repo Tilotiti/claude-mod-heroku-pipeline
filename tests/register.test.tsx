@@ -39,7 +39,7 @@ type Here = {
   isWithoutHeroku?: boolean
   /** What Heroku says of a promotion, by target app; the first production app pending without it. */
   promoted?: Record<string, { status: string; error: string | null }>
-  /** The id of an app that releases a slug no build of its own made: a config change, a promotion sent from elsewhere. */
+  /** The id of an app that releases its slug in place once more, as a config change does. */
   releasing?: string
   /** The id of an app Heroku builds a newer commit for; `isBuilt` once that build ended and its release phase runs. */
   building?: string
@@ -169,7 +169,9 @@ function world(on: On, here: Here = {}) {
           : [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' }, slug: { id: 'new' } }]
     else if (path.endsWith('/releases'))
       body = [
-        ...(path.split('/')[2] === here.releasing ? [release('pending', false, 2)] : []),
+        ...(path.split('/')[2] === here.releasing
+          ? [{ ...release('pending', false, 2), slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } }]
+          : []),
         ...(path.split('/')[2] === here.building && here.isBuilt ? [{ ...release('pending', false, 2), slug: { id: 'next' } }] : []),
         { ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } },
       ]
@@ -356,10 +358,12 @@ test('the bar of a deployment has a segment for each step that happens', async (
   here.isBuilt = true
   await $.command.run(run)
   expect(await steps('p1')).toBe('Build done, Release in progress')
-  // A release of a slug no build of the app made: a config change, or a promotion sent from elsewhere.
-  Object.assign(here, { building: undefined, isBuilt: false, releasing: 'p1' })
-  await $.command.run(run)
-  expect(await steps('p1')).toBe('Release in progress')
+  // A config change releases the slug in place once more: no build runs, on any stage.
+  for (const id of ['p1', 's']) {
+    Object.assign(here, { building: undefined, isBuilt: false, releasing: id })
+    await $.command.run(run)
+    expect(await steps(id)).toBe('Release in progress')
+  }
   await ui.unmount()
 })
 

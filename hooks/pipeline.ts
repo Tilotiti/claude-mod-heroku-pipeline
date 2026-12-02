@@ -55,13 +55,15 @@ export type Build = {
 }
 
 /**
- * Whether the release under way carries the slug of the newest build. A promotion,
- * a config change or a rollback releases another slug: no build runs for them.
+ * Whether the release under way is the newest build's own: the first one to carry
+ * the slug that build made. A config change releases the slug in place once more,
+ * a promotion or a rollback another slug: no build runs for them.
  */
 export function isReleaseOf(build: Build | undefined, releases: Release[]): boolean {
   const latest = releases[0]
+  const carriers = releases.filter(one => one.slug && one.slug.id === build?.slug?.id)
 
-  return latest?.status === 'pending' && !!build?.slug && latest.slug?.id === build.slug.id
+  return latest?.status === 'pending' && carriers.length === 1 && carriers[0] === latest
 }
 
 export type TestRun = { number: number; status: string; commit_sha: string }

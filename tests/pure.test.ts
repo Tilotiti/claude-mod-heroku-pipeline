@@ -46,7 +46,7 @@ test('the deploy state reads the build and the releases', async () => {
   expect(deployState([], undefined)).toBe('none')
 })
 
-test('a release under way is the newest build\'s own when it carries its slug, whatever the dates', async () => {
+test('a release under way is the newest build\'s own when it is the first to carry its slug, whatever the dates', async () => {
   const ok = release('succeeded', true, 1)
   const pending = release('pending', false, 2)
   const build = (status: string, slug: string | null) => ({
@@ -57,6 +57,8 @@ test('a release under way is the newest build\'s own when it carries its slug, w
     slug: slug ? { id: slug } : null,
   })
   expect(isReleaseOf(build('succeeded', 'slug2'), [pending, ok])).toBe(true)
+  // A config change releases once more the slug the last build made.
+  expect(isReleaseOf(build('succeeded', 'slug1'), [{ ...pending, slug: ok.slug }, ok])).toBe(false)
   // A config change or a promotion after a build that failed, or whose release failed.
   expect(isReleaseOf(build('failed', null), [pending, ok])).toBe(false)
   expect(isReleaseOf(build('succeeded', 'other'), [pending, ok])).toBe(false)
