@@ -50,6 +50,18 @@ export type Build = {
   status: string
   created_at: string
   source_blob?: { version: string | null }
+  /** The slug it made, once it succeeded. */
+  slug?: { id: string } | null
+}
+
+/**
+ * Whether the release under way carries the slug of the newest build. A promotion,
+ * a config change or a rollback releases another slug: no build runs for them.
+ */
+export function isReleaseOf(build: Build | undefined, releases: Release[]): boolean {
+  const latest = releases[0]
+
+  return latest?.status === 'pending' && !!build?.slug && latest.slug?.id === build.slug.id
 }
 
 export type TestRun = { number: number; status: string; commit_sha: string }

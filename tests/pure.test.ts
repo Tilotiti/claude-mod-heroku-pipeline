@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { ciOf, failingOf, prNumbersIn } from '../hooks/parse'
 import { remoteErrorsIn } from '../hooks/logs'
-import { changesOf, checkOf, deployState, gateOf, lastRuns, mainWith, repoSlug, targetsOf, withRun } from '../hooks/pipeline'
+import { changesOf, checkOf, deployState, gateOf, isReleaseOf, lastRuns, mainWith, repoSlug, targetsOf, withRun } from '../hooks/pipeline'
 import type { App, Card, Main } from '../types'
 
 const app = (name: string, stage: App['stage'], commit: string, extra: Partial<App> = {}): App => ({
@@ -44,6 +44,25 @@ test('the deploy state reads the build and the releases', async () => {
   expect(deployState([release('failed', false, 2), ok], undefined)).toBe('failed')
   expect(deployState([ok], build('failed'))).toBe('failed')
   expect(deployState([], undefined)).toBe('none')
+})
+
+test('a release under way is the newest build\'s own when it carries its slug, whatever the dates', async () => {
+  const ok = release('succeeded', true, 1)
+  const pending = release('pending', false, 2)
+  const build = (status: string, slug: string | null) => ({
+    id: 'b',
+    status,
+    // Started before the release in place: a config change landed while it ran.
+    created_at: '2026-11-30T10:00:00Z',
+    slug: slug ? { id: slug } : null,
+  })
+  expect(isReleaseOf(build('succeeded', 'slug2'), [pending, ok])).toBe(true)
+  // A config change or a promotion after a build that failed, or whose release failed.
+  expect(isReleaseOf(build('failed', null), [pending, ok])).toBe(false)
+  expect(isReleaseOf(build('succeeded', 'other'), [pending, ok])).toBe(false)
+  // No build at all, as on an app fed by promotion; and nothing under way.
+  expect(isReleaseOf(undefined, [pending, ok])).toBe(false)
+  expect(isReleaseOf(build('succeeded', 'slug1'), [ok])).toBe(false)
 })
 
 test('the CI check is the last run of the commit', async () => {

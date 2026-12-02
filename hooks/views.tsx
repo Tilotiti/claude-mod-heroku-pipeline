@@ -133,22 +133,15 @@ const stateOf = (card: Card): Step =>
 
 /** Where the deployment under way stands. */
 function stepsUnderWay(card: Card): Steps {
-  // A promotion, a config change or a rollback releases what is already built:
-  // the newest build is then older than the release in place.
-  const hasBuilt = card.build !== null && (card.deployedAt === null || card.build.at > card.deployedAt)
-  if (card.deploy === 'releasing' && !hasBuilt) return { release: 'running' }
+  // A promotion, a config change or a rollback releases a slug no build of this app just made.
+  if (card.deploy === 'releasing' && !card.build?.isReleasing) return { release: 'running' }
   const commit = card.build?.commit ?? card.commit ?? ''
   const steps = stepsOf(card, commit)
-  // The build ended and its release phase runs.
-  const isReleaseOnly = card.deploy === 'releasing' && card.build?.status !== 'pending'
   const ci = (commit === card.commit ? card.ci : card.buildCi)?.state
+  // Heroku builds once the CI passed.
+  if (card.deploy === 'releasing') return { ci: ci ?? 'ok', build: 'ok', release: 'running' }
 
-  return {
-    // Heroku builds once the CI passed.
-    ci: ci ?? 'ok',
-    build: isReleaseOnly ? 'ok' : (steps?.build ?? 'ok'),
-    release: isReleaseOnly ? 'running' : (steps?.release ?? 'waiting'),
-  }
+  return { ci: ci ?? 'ok', build: steps?.build ?? 'ok', release: steps?.release ?? 'waiting' }
 }
 
 /** A pull request's way to its review app; null once nothing moves. */

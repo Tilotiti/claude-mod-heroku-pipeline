@@ -20,8 +20,8 @@ export type App = {
   commit: string | null
   deployedAt: string | null
   deploy: Deploy
-  /** The newest build, which may not be released yet. */
-  build: { id: string; commit: string | null; status: string; at: string } | null
+  /** The newest build, which may not be released yet; `isReleasing` while the release under way is its own. */
+  build: { id: string; commit: string | null; status: string; at: string; isReleasing: boolean } | null
 }
 
 export type Card = App & {
