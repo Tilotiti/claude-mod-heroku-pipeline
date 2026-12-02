@@ -37,6 +37,12 @@ type Here = {
   run?: { status: string; commit: string }
   /** The Heroku CLI is not installed. */
   isWithoutHeroku?: boolean
+  /** What Heroku says of a promotion, by target app; the first production app pending without it. */
+  promoted?: Record<string, { status: string; error: string | null }>
+  /** A path Heroku answers with an error. */
+  refused?: string
+  /** Called when Heroku lists the apps of the pipeline: a test moves its clock there. */
+  onRead?: () => unknown
 }
 
 /** A computer and a Heroku with one staging app ahead of two production apps. */
@@ -48,7 +54,7 @@ function world(on: On, here: Here = {}) {
     ran: [] as string[],
     read: [] as string[],
   }
-  const heroku = { build: '2026-11-30T10:00:00Z' }
+  const heroku = { build: '2026-11-30T10:00:00Z', released: [] as string[] }
   const done = (stdout: string) => ({
     value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false },
   })
@@ -111,10 +117,11 @@ function world(on: On, here: Here = {}) {
       }),
     )
   })
-  on('http.fetch', (_, e) => {
+  on('http.fetch', async (_, e) => {
     const path = e.url.replace(/^https:\/\/[^/]+/, '')
     const isStaging = path.startsWith('/apps/s')
     seen.read.push(path)
+    if (path === here.refused) return { value: { status: 500, ok: false, headers: {}, text: '{"message":"down"}' } }
     let body: unknown = []
     if (e.init?.method === 'POST') {
       seen.posts.push(JSON.parse(String(e.init.body)))
@@ -132,7 +139,8 @@ function world(on: On, here: Here = {}) {
       body = [{ number: 41, status: here.run.status, commit_sha: here.run.commit }]
     else if (path === '/pipelines/P/review-apps')
       body = [7, 9, 30].map(number => ({ pr_number: number, status: 'created', app: { id: `r${number}` } }))
-    else if (path === '/pipelines/P/pipeline-couplings')
+    else if (path === '/pipelines/P/pipeline-couplings') {
+      await here.onRead?.()
       body = [
         { app: { id: 'r7' }, stage: 'review' },
         { app: { id: 'r30' }, stage: 'review' },
@@ -140,12 +148,18 @@ function world(on: On, here: Here = {}) {
         { app: { id: 'p1' }, stage: 'production' },
         { app: { id: 'p2' }, stage: 'production' },
       ]
+    }
     else if (path.endsWith('/builds'))
       body = [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
     else if (path.endsWith('/releases'))
-      body = [{ ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging ? 'new' : 'old' } }]
-    else if (path.includes('/slugs/')) body = { commit: isStaging ? 'newcommit' : 'oldcommit' }
-    else if (path.endsWith('/promotion-targets')) body = [{ app: { id: 'p1' }, status: 'pending', error_message: null }]
+      body = [{ ...release('succeeded', true, 1), id: `release-${path.split('/')[2]}`, slug: { id: isStaging || heroku.released.includes(path.split('/')[2]!) ? 'new' : 'old' } }]
+    else if (path.includes('/slugs/')) body = { commit: path.endsWith('/new') ? 'newcommit' : 'oldcommit' }
+    else if (path.endsWith('/promotion-targets')) {
+      const said = Object.entries(here.promoted ?? { p1: { status: 'pending', error: null } })
+      // An app runs the promoted slug only after Heroku said so.
+      heroku.released = said.filter(([, one]) => one.status === 'succeeded').map(([id]) => id)
+      body = said.map(([id, one]) => ({ app: { id }, status: one.status, error_message: one.error }))
+    }
     else if (path.startsWith('/apps/'))
       body = { name: `shop-${path.split('/')[2]}`, web_url: 'https://shop.example' }
 
@@ -205,7 +219,101 @@ test('a confirmed promotion shows what ships and posts the release read, to the 
       targets: [{ app: { id: 'p1' } }],
     },
   ])
+  // The app that receives the promotion says so on its own row.
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  expect(await ui.find({ key: 'promote-s' })).toBeUndefined()
+  await ui.press({ key: 'fold' })
+  expect(await ui.find({ key: 'name-summary', text: /In progress/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /shop-p1 promoting/ })).toBeDefined()
+  await ui.unmount()
+})
+
+/** Promotes staging to these production apps. */
+async function promoted($: Engine, on: On, here: Here, apps = ['p1']) {
+  const made = await opened($, on, here)
+  await made.ui.press({ key: 'promote-s' })
+  for (const id of ['p1', 'p2']) if (!apps.includes(id)) await made.ui.press({ key: `pick-${id}` })
+  await made.ui.press({ key: 'confirm' })
+
+  return made
+}
+
+test('a promotion that ends shows the commit its app now runs, with nothing to close', async ($, on) => {
+  const here: Here = { promoted: { p1: { status: 'pending', error: null } } }
+  const { seen, clock, ui } = await promoted($, on, here)
+  // As on a real clock, Heroku's answer comes after the read that asked for it began.
+  here.onRead = () => clock.advance(1)
+
+  expect(await ui.find({ key: 'diff-p1' })).toBeDefined()
+  here.promoted!.p1!.status = 'succeeded'
+  await $.command.run(run)
+  expect(seen.toasts.join()).toContain('Heroku promotion done')
+  expect(await ui.find({ type: 'Text', text: /Promot/ })).toBeUndefined()
+  // Production is read again once Heroku said so: the row is no longer behind staging.
+  expect(await ui.find({ key: 'diff-p1' })).toBeUndefined()
+  expect(await ui.find({ key: 'diff-p2' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a failed promotion keeps its reason under the row of its app, until closed', async ($, on) => {
+  const { seen, ui } = await promoted($, on, { promoted: { p1: { status: 'failed', error: 'Release command failed' } } })
+
+  expect(seen.toasts.join()).toContain('Heroku promotion failed')
+  expect(await ui.find({ type: 'Text', text: /Promotion failed/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Release command failed$/ })).toBeDefined()
+  expect(await ui.find({ key: 'dismiss-p1' })).toBeDefined()
+  await ui.press({ key: 'fold' })
+  expect(await ui.find({ key: 'name-summary', text: /Failure/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /shop-p1 promotion failed/ })).toBeDefined()
+  expect(await ui.find({ key: 'dismiss' })).toBeDefined()
+  await ui.press({ key: 'fold' })
+  await ui.press({ key: 'dismiss-p1' })
+  expect(await ui.find({ type: 'Text', text: /Promotion failed|Release command failed/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a failure cannot be closed while Heroku still releases another app', async ($, on) => {
+  const here: Here = {
+    promoted: { p1: { status: 'failed', error: 'Release command failed' }, p2: { status: 'pending', error: null } },
+  }
+  const { seen, clock, ui } = await promoted($, on, here, ['p1', 'p2'])
+
+  expect(await ui.find({ type: 'Text', text: /^Release command failed$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  expect(await ui.find({ key: 'dismiss-p1' })).toBeUndefined()
+  expect(seen.toasts.join()).not.toContain('Heroku promotion')
+  here.promoted!.p2!.status = 'succeeded'
+  await clock.advance(10_000)
+  expect(seen.toasts.join()).toContain('Heroku promotion failed')
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
+  expect(await ui.find({ key: 'dismiss-p1' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('Heroku refusing the review apps or the promotion does not hold the other read', async ($, on) => {
+  const here: Here = { promoted: { p1: { status: 'pending', error: null } } }
+  const { seen, clock, ui } = await promoted($, on, here)
+  const reviewApps = () => seen.read.filter(path => path === '/pipelines/P/review-apps').length
+
+  const before = reviewApps()
+  here.refused = '/pipeline-promotions/promo/promotion-targets'
+  await clock.advance(10_000)
+  expect(reviewApps()).toBe(before + 1)
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
+  here.refused = '/pipelines/P/review-apps'
+  here.promoted!.p1!.status = 'succeeded'
+  await clock.advance(10_000)
+  expect(seen.toasts.join()).toContain('Heroku promotion done')
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('an app Heroku does not name stops reading as promoting once the promotion ended', async ($, on) => {
+  const here: Here = { promoted: { p1: { status: 'failed', error: 'Release command failed' } } }
+  const { ui } = await promoted($, on, here, ['p1', 'p2'])
+
+  expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeUndefined()
+  expect(await ui.find({ key: 'dismiss-p1' })).toBeDefined()
   await ui.unmount()
 })
 

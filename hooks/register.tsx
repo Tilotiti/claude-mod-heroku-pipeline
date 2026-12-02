@@ -25,7 +25,7 @@ const viewAtom = atom({ plugin: 'heroku-pipeline', key: 'view' } as const, null,
 const appErrorsAtom = atom({ plugin: 'heroku-pipeline', key: 'appErrors' } as const, {}, { shape: '1' })
 const mergedAtom = atom({ plugin: 'heroku-pipeline', key: 'mergedAt' } as const, null, { shape: '1' })
 const confirmAtom = atom({ plugin: 'heroku-pipeline', key: 'confirm' } as const, null, { shape: '1' })
-const promotionAtom = atom({ plugin: 'heroku-pipeline', key: 'promotion' } as const, null, { shape: '1' })
+const promotionAtom = atom({ plugin: 'heroku-pipeline', key: 'promotion' } as const, null, { shape: '2' })
 const noteAtom = atom({ plugin: 'heroku-pipeline', key: 'note' } as const, null, { shape: '1' })
 const isFoldedAtom = atom({ plugin: 'heroku-pipeline', key: 'isFolded' } as const, false, { shape: '1' })
 
@@ -40,22 +40,35 @@ let isSending = false
 
 const reasonOf = (error: unknown) => String((error as Error).message ?? error)
 
+/** Asks Heroku where the promotion stands; true when it just ended. */
 async function followPromotion($: EngineInterface) {
   const promotion = await read($, promotionAtom)
-  if (promotion?.state !== 'pending') return
-  const found = await api<{ app?: { id: string }; status: Promotion['state']; error_message: string | null }[]>(
+  if (promotion?.state !== 'pending') return false
+  type Status = Promotion['targets'][number]['state']
+  const found = await api<{ app?: { id: string }; status: Status; error_message: string | null }[]>(
     $,
     `/pipeline-promotions/${promotion.id}/promotion-targets`,
   )
-  const targets = promotion.targets.map(target => ({
-    ...target,
-    state: found.find(one => one.app?.id === target.id)?.status ?? target.state,
-  }))
-  const error = found.find(one => one.status === 'failed')
-  const isPending = found.some(one => one.status === 'pending')
-  const state: Promotion['state'] = isPending ? 'pending' : error ? 'failed' : 'succeeded'
-  await update($, promotionAtom, () => ({ ...promotion, targets, state, error: error?.error_message ?? null }))
-  if (!isPending) $.ui.toast(error ? 'Heroku promotion failed' : 'Heroku promotion done')
+  const targets = promotion.targets.map(target => {
+    const said = found.find(one => one.app?.id === target.id)
+
+    return said ? { ...target, state: said.status, error: said.error_message } : target
+  })
+  // Heroku's list decides: a target it does not name must not hold the promotion open for ever.
+  const isPending = found.some(one => one.status === 'pending' && targets.some(target => target.id === one.app?.id))
+  const hasFailed = targets.some(one => one.state === 'failed')
+  // A promotion that went through leaves nothing behind: each app's row shows its new commit.
+  // Once it ended, the failures alone stay: a target Heroku never named must not read "Promoting" for ever.
+  const next = isPending
+    ? { ...promotion, targets }
+    : hasFailed
+      ? { ...promotion, targets: targets.filter(one => one.state === 'failed'), state: 'failed' as const }
+      : null
+  // The person may have closed it, or sent another, while Heroku answered.
+  await update($, promotionAtom, now => (now?.id === promotion.id ? next : now))
+  if (!isPending) $.ui.toast(hasFailed ? 'Heroku promotion failed' : 'Heroku promotion done')
+
+  return !isPending
 }
 
 /** The pull requests this session works on, kept past a restart of the app. */
@@ -152,17 +165,27 @@ async function refresh($: EngineInterface, maxAge: number) {
     const now = await $.clock.now()
     lastLoad = now
     const key = `snapshot2:${pipeline.id}`
-    let view = (await $.store.get(key)) as View | undefined
-    if (!view || now - view.at >= maxAge) {
-      view = await loadView($, pipeline)
-      await $.store.set(key, view)
+    /** Shows the snapshot when it is younger than `age`, else what Heroku says now. */
+    const show = async (age: number) => {
+      const kept = (await $.store.get(key)) as View | undefined
+      // No age, no snapshot: one stamped during this very read is not younger than `now`.
+      const view = kept && age > 0 && now - kept.at < age ? kept : await loadView($, pipeline)
+      if (view !== kept) await $.store.set(key, view)
+      await update($, viewAtom, () => view)
+
+      return view
     }
-    const fresh = view
-    await update($, viewAtom, () => fresh)
-    await announce($, pipeline, fresh)
-    await followPromotion($)
-    const reviews = await loadReviews($, pipeline, (await read($, pullsAtom)).map(one => one.number))
-    await update($, reviewsAtom, () => reviews)
+    await announce($, pipeline, await show(maxAge))
+    // Heroku may refuse one of these and answer the other: neither waits for the other.
+    const [reviews, hasPromoted] = await Promise.allSettled([
+      loadReviews($, pipeline, (await read($, pullsAtom)).map(one => one.number)),
+      followPromotion($),
+    ])
+    if (reviews.status === 'fulfilled') await update($, reviewsAtom, () => reviews.value)
+    // A promotion that just ended changed its apps after the read above: read them again.
+    if (hasPromoted.status === 'fulfilled' && hasPromoted.value) await show(0)
+    const refused = [reviews, hasPromoted].find(one => one.status === 'rejected')
+    if (refused) throw refused.reason
     await update($, noteAtom, () => null)
   } catch (error) {
     await update($, noteAtom, () => reasonOf(error))
@@ -291,9 +314,8 @@ async function promote($: EngineInterface) {
       await update($, promotionAtom, () => ({
         id: made.id,
         commit: confirm.commit,
-        targets: picked.map(({ id, name }) => ({ id, name, state: 'pending' as const })),
+        targets: picked.map(({ id, name }) => ({ id, name, state: 'pending' as const, error: null })),
         state: 'pending' as const,
-        error: null,
       }))
       await update($, confirmAtom, () => null)
       await refresh($, 0)

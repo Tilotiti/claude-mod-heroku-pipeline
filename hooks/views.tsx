@@ -29,7 +29,6 @@ import {
   PAINT,
   PROMOTE,
   group,
-  icon,
   line,
   plural,
   svg,
@@ -280,6 +279,11 @@ function promoteButton({ Button }: UI, card: Card, data: Data, act: Actions) {
   )
 }
 
+/** Forgets a failed promotion, once the person read its reason. */
+const dismissButton = ({ Button }: UI, key: string, act: Actions) => (
+  <Button key={key} plain dimColor label="Close" onPress={() => act.dismiss()} />
+)
+
 /** Opens the Heroku CI run of a commit, while it is not a pass. */
 function runButton({ Button }: UI, key: string, commit: string, data: Data, act: Actions) {
   const run = data.view?.runs.find(one => one.commit === commit)
@@ -290,20 +294,29 @@ function runButton({ Button }: UI, key: string, commit: string, data: Data, act:
   )
 }
 
+/** What the promotion says of this app, while it runs or once it failed there. */
+const promotedTo = (card: Card, promotion: Promotion | null) =>
+  promotion?.targets.find(one => one.id === card.id && one.state !== 'succeeded') ?? null
+
 function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
-  const { Button } = ui
+  const { Box, Text, Button } = ui
+  const promoted = promotedTo(card, data.promotion)
+  const isPromoting = promoted?.state === 'pending'
   const isAwaited = data.mergedAt !== null && data.view !== null && card.stage === firstStage(data.view) && !isMoving(card)
   const main = data.view?.main
   // The head of the branch this stage will receive, while it holds an older commit.
   const coming =
     main && data.view && card.stage === firstStage(data.view) && main.commit !== card.commit ? main : null
-  const steps: Steps | null = isMoving(card)
-    ? stepsUnderWay(card)
-    : coming?.ci === 'running' || coming?.ci === 'failed'
-      ? { ci: coming.ci, build: 'waiting', release: 'waiting' }
-      : isAwaited
-        ? { ci: 'running', build: 'waiting', release: 'waiting' }
-        : null
+  // A promotion releases a slug already built and tested.
+  const steps: Steps | null = isPromoting
+    ? { ci: 'ok', build: 'ok', release: 'running' }
+    : isMoving(card)
+      ? stepsUnderWay(card)
+      : coming?.ci === 'running' || coming?.ci === 'failed'
+        ? { ci: coming.ci, build: 'waiting', release: 'waiting' }
+        : isAwaited
+          ? { ci: 'running', build: 'waiting', release: 'waiting' }
+          : null
   const late = card.behind?.ahead ?? 0
   const feeder = data.view && feederOf(card, data.view.cards)
   const gate = verdictOf(card, data)
@@ -314,8 +327,17 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
     key: card.id,
     name: card.name,
     onName: () => act.open(`https://dashboard.heroku.com/apps/${card.name}`),
-    state: hasCrashed(card) ? 'failed' : shown ? GATE[shown.state].icon : stateOf(card),
+    state:
+      hasCrashed(card) || promoted?.state === 'failed'
+        ? 'failed'
+        : isPromoting
+          ? 'running'
+          : shown
+            ? GATE[shown.state].icon
+            : stateOf(card),
     facts: [
+      promoted?.state === 'failed' && { text: 'Promotion failed', tone: 'error' },
+      isPromoting && { text: `Promoting ${short(data.promotion!.commit)}`, tone: 'warning' },
       shown && { text: shown.text, tone: GATE[shown.state].tone },
       !shown && card.deploy === 'failed' && { text: 'deploy failed', tone: 'error' },
       !shown && crashedFact(card),
@@ -325,6 +347,8 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
     ],
     // The same order on every row: “Open” ends it, so they line up.
     actions: [
+      // Once every app answered: closing sooner would hide the ones Heroku still releases.
+      promoted?.state === 'failed' && data.promotion?.state === 'failed' && dismissButton(ui, `dismiss-${card.id}`, act),
       promoteButton(ui, card, data, act),
       late > 0 && card.commit && feeder?.commit && (
         <Button
@@ -339,7 +363,15 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
       <Button key={`open-${card.id}`} plain label={`${OPEN}Open`} onPress={() => act.open(card.url)} />,
     ],
     steps,
-    below: data.appErrors[card.id] && errorList(ui, card, data.appErrors[card.id]!, data.now, act),
+    below: [
+      // Heroku's reason in full, under the row: the line would cut a long one.
+      promoted?.state === 'failed' && promoted.error && (
+        <Box paddingX={3}>
+          <Text size="caption" color="error">{promoted.error}</Text>
+        </Box>
+      ),
+      data.appErrors[card.id] && errorList(ui, card, data.appErrors[card.id]!, data.now, act),
+    ],
   }
 }
 
@@ -360,6 +392,8 @@ export function alertsOf(data: Data): Alert[] {
   const ofApps = (view?.cards ?? []).flatMap(card => {
     const crashed = crashedFact(card)
     if (crashed) return [failure(`${card.name}: ${crashed.text}`)]
+    const promoted = promotedTo(card, data.promotion)
+    if (promoted) return [promoted.state === 'failed' ? failure(`${card.name} promotion failed`) : wait(`${card.name} promoting`)]
     // The first stage answers for the default branch too: its verdict says more.
     const verdict = verdictOf(card, data)
     if (verdict && (verdict.state === 'failed' || verdict.state === 'waiting'))
@@ -402,6 +436,7 @@ function summaryRow(ui: UI, view: View, data: Data, act: Actions): Row {
       ready.length === 1 && (
         <Button key={`open-${ready[0]!.card!.id}`} plain label={`${OPEN}Review app`} onPress={() => act.open(ready[0]!.card!.url)} />
       ),
+      data.promotion?.state === 'failed' && dismissButton(ui, 'dismiss', act),
       first && promoteButton(ui, first, data, act),
     ],
   }
@@ -478,35 +513,6 @@ function confirmCard(ui: UI, confirm: Confirm, now: number, act: Actions) {
   )
 }
 
-const PROMOTION = { pending: 'Promoting', succeeded: 'Promoted', failed: 'Promotion failed:' }
-const STEP_OF = { pending: 'running', succeeded: 'ok', failed: 'failed' } as const
-
-/** Where a promotion stands, one app a line: Heroku says no more than that. */
-function promotionCard(ui: UI, promotion: Promotion, act: Actions) {
-  const { Box, Text, Button } = ui
-
-  return (
-    <Box flexDirection="column" borderStyle="round" borderColor={LINE} backgroundColor={CARD} paddingX={1}>
-      <Box justifyContent="space-between" alignItems="center" gap={1}>
-        <Text weight="semibold">{`${PROMOTION[promotion.state]} ${short(promotion.commit)}`}</Text>
-        {promotion.state !== 'pending' && (
-          <Button key="dismiss" plain dimColor label="Close" onPress={() => act.dismiss()} />
-        )}
-      </Box>
-      {promotion.targets.map(target => (
-        <Box alignItems="center" gap={1}>
-          {icon(ui, STEP_OF[target.state])}
-          <Box flexGrow={1}>
-            <Text size="caption">{target.name}</Text>
-          </Box>
-          {bar(ui, STEP_OF[target.state], `${target.name} ${target.state}`)}
-        </Box>
-      ))}
-      {promotion.error && <Text size="caption" color="error">{promotion.error}</Text>}
-    </Box>
-  )
-}
-
 /** The session's review apps, then each stage of the pipeline, framed apart. */
 function stageGroups(ui: UI, data: Data, act: Actions, corner: RenderChildren) {
   const cards = data.view?.cards ?? []
@@ -532,7 +538,7 @@ export function band(ui: UI, given: Data, act: Actions) {
   // Every row reads the pull requests with what Heroku CI says of them.
   const runs = given.view?.runs ?? []
   const data = { ...given, pulls: given.pulls.map(pull => withRun(pull, runs, given.pipeline.id)) }
-  const { view, confirm, promotion, note, isFolded } = data
+  const { view, confirm, note, isFolded } = data
   if (confirm) return confirmCard(ui, confirm, data.now, act)
   const corner = (
     <Button key="fold" plain dimColor={!isFolded} label={isFolded ? EXPAND : COLLAPSE} onPress={() => act.fold(!isFolded)} />
@@ -542,7 +548,6 @@ export function band(ui: UI, given: Data, act: Actions) {
   return (
     <Box flexDirection="column" marginTop="xs" rowGap="xs">
       {note && <Text size="caption" color="error" wrap="truncate-end">{note}</Text>}
-      {promotion && promotionCard(ui, promotion, act)}
       {!view && group(ui, 'reading', 'Heroku', <Text size="caption" dimColor>Reading Heroku…</Text>)}
       {view && isFolded ? group(ui, 'folded', 'Heroku', line(ui, summaryRow(ui, view, data, act)), corner) : null}
       {view && !isFolded ? stageGroups(ui, data, act, corner) : null}
