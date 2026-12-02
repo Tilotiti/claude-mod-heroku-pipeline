@@ -41,6 +41,8 @@ type Here = {
   promoted?: Record<string, { status: string; error: string | null }>
   /** The id of an app whose newest release still runs its release phase. */
   releasing?: string
+  /** The id of an app Heroku builds a newer commit for. */
+  building?: string
   /** A path Heroku answers with an error. */
   refused?: string
   /** Called when Heroku lists the apps of the pipeline: a test moves its clock there. */
@@ -152,7 +154,10 @@ function world(on: On, here: Here = {}) {
       ]
     }
     else if (path.endsWith('/builds'))
-      body = [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
+      body =
+        path.split('/')[2] === here.building
+          ? [{ id: 'b2', status: 'pending', created_at: '2026-11-30T11:30:00Z', source_blob: { version: 'nextcommit' } }]
+          : [{ id: 'b', status: 'succeeded', created_at: heroku.build, source_blob: { version: 'newcommit' } }]
     else if (path.endsWith('/releases'))
       body = [
         ...(path.split('/')[2] === here.releasing ? [release('pending', false, 2)] : []),
@@ -187,6 +192,13 @@ async function opened($: Engine, on: On, here: Here = {}) {
   const ui = await $.ui.mount(BAND)
 
   return { ...made, clock, ui }
+}
+
+/** The steps the bar of a row shows, as a screen reader says them; undefined for a row without a bar. */
+async function stepsOn(ui: Awaited<ReturnType<typeof opened>>['ui'], id: string) {
+  const bar = (await ui.find({ key: `steps-${id}` }))?.children[0] as { props: { alt?: string } } | undefined
+
+  return bar?.props.alt
 }
 
 /** A Bash call as Claude would make it; typed loosely, past the compiler's depth limit otherwise. */
@@ -226,9 +238,9 @@ test('a confirmed promotion shows what ships and posts the release read, to the 
   ])
   // The app that receives the promotion says so on its own row.
   expect(await ui.find({ type: 'Text', text: /Promoting newcomm/ })).toBeDefined()
-  // A promotion runs no CI and no build: its release has the only bar.
-  expect(await ui.find({ type: 'Text', text: /^Release$/ })).toBeDefined()
-  for (const text of [/^CI$/, /^Build$/]) expect(await ui.find({ type: 'Text', text })).toBeUndefined()
+  // A promotion runs no CI and no build: the bar has its release alone.
+  expect(await stepsOn(ui, 'p1')).toBe('Release in progress')
+  expect(await stepsOn(ui, 'p2')).toBeUndefined()
   expect(await ui.find({ key: 'promote-s' })).toBeUndefined()
   await ui.press({ key: 'fold' })
   expect(await ui.find({ key: 'name-summary', text: /In progress/ })).toBeDefined()
@@ -316,15 +328,24 @@ test('Heroku refusing the review apps or the promotion does not hold the other r
   await ui.unmount()
 })
 
-test('a release shows a CI bar on the stage the CI gates, and none on a stage fed by promotion', async ($, on) => {
-  const here: Here = { releasing: 's' }
+test('the bar of a deployment has a segment for each step that happens', async ($, on) => {
+  const here: Here = { building: 's' }
   const { ui } = await opened($, on, here)
+  const steps = (id: string) => stepsOn(ui, id)
 
-  for (const text of [/^CI$/, /^Build$/, /^Release$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
-  here.releasing = 'p1'
+  // The CI gates the first stage; the caption names the step under way.
+  expect(await steps('s')).toBe('CI done, Build in progress, Release to come')
+  expect(await ui.find({ type: 'Text', text: /^Build$/ })).toBeDefined()
+  for (const text of [/^CI$/, /^Release$/]) expect(await ui.find({ type: 'Text', text })).toBeUndefined()
+  // A build on a stage fed by promotion waits for no CI.
+  here.building = 'p1'
   await $.command.run(run)
-  expect(await ui.find({ type: 'Text', text: /^CI$/ })).toBeUndefined()
-  for (const text of [/^Build$/, /^Release$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  expect(await steps('s')).toBeUndefined()
+  expect(await steps('p1')).toBe('Build in progress, Release to come')
+  // A release without a build of its own: a config change, or a promotion sent from elsewhere.
+  Object.assign(here, { building: undefined, releasing: 'p1' })
+  await $.command.run(run)
+  expect(await steps('p1')).toBe('Release in progress')
   await ui.unmount()
 })
 

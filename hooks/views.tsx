@@ -63,53 +63,51 @@ export type Data = {
   now: number
 }
 
-/** The steps a deployment goes through: a step it skips has no bar. */
+/** The steps a deployment goes through: a step it skips has no segment. */
 export type Steps = { ci?: Step; build?: Step; release: Step }
 
-// One width for every bar: they end each moving row, so the last ones line up
-// whatever the row's name, text and buttons.
+// One width for the bar of every moving row, so that they line up whatever the
+// row's name, text and buttons.
 const BAR = 64
+const GAP = 2
 const STEP_NAMES = { ci: 'CI', build: 'Build', release: 'Release' }
 const STEP_STATES = { ok: 'done', running: 'in progress', failed: 'failed', waiting: 'to come' }
 
-/** A progress segment; the running one slides. */
-function bar({ Svg, Text }: UI, step: Step, alt: string) {
-  if (!Svg) return <Text>{{ ok: '━━━━━━━', running: '━━╺╺╺╺╺', failed: '✗✗✗✗✗✗✗', waiting: '╌╌╌╌╌╌╌' }[step]}</Text>
-  const slide =
-    step === 'running'
-      ? `<rect width="26" height="4" rx="2" fill="${PAINT.running}"><animate attributeName="x" values="-26;${BAR}" dur="1.4s" repeatCount="indefinite"/></rect>`
-      : ''
-  const fill = step === 'running' ? '#80808040' : PAINT[step]
+/** A deployment as one bar, a segment a step: the running one slides, and the caption names the step to watch. */
+function bar(ui: UI, steps: Steps, key: string) {
+  const { Box, Text, Svg } = ui
+  const shown = (['ci', 'build', 'release'] as const).flatMap(name => (steps[name] ? [{ name, step: steps[name] }] : []))
+  // What failed, else what runs, else what comes next.
+  const watched =
+    (['failed', 'running', 'waiting'] as const).map(state => shown.find(one => one.step === state)).find(one => one) ??
+    shown.at(-1)!
+  const width = (BAR - GAP * (shown.length - 1)) / shown.length
+  const segment = (step: Step, index: number) => {
+    const slide =
+      step === 'running'
+        ? `<rect width="${width * 0.4}" height="4" rx="2" fill="${PAINT.running}"><animate attributeName="x" values="${-width * 0.4};${width}" dur="1.4s" repeatCount="indefinite"/></rect>`
+        : ''
+    const fill = step === 'running' ? '#80808040' : PAINT[step]
+
+    // A nested svg cuts the slide at the ends of its segment.
+    return `<svg x="${index * (width + GAP)}" width="${width}" height="4"><rect width="${width}" height="4" rx="2" fill="${fill}"/>${slide}</svg>`
+  }
 
   return (
-    <Svg
-      source={svg(BAR, 4, `<rect width="${BAR}" height="4" rx="2" fill="${fill}"/>${slide}`)}
-      alt={alt}
-      width={BAR}
-      height={4}
-    />
-  )
-}
-
-function bars(ui: UI, steps: Steps) {
-  const { Box, Text } = ui
-
-  return (
-    <Box flexShrink={0} gap={1}>
-      {(['ci', 'build', 'release'] as const).map(name => {
-        const step = steps[name]
-
-        return (
-          step && (
-            <Box flexDirection="column" alignItems="center">
-              {bar(ui, step, `${STEP_NAMES[name]} ${STEP_STATES[step]}`)}
-              <Text size="caption" dimColor={step !== 'failed'} color={step === 'failed' ? 'error' : undefined}>
-                {STEP_NAMES[name]}
-              </Text>
-            </Box>
-          )
-        )
-      })}
+    <Box key={key} flexShrink={0} flexDirection="column" alignItems="center">
+      {Svg ? (
+        <Svg
+          source={svg(BAR, 4, shown.map((one, index) => segment(one.step, index)).join(''))}
+          alt={shown.map(one => `${STEP_NAMES[one.name]} ${STEP_STATES[one.step]}`).join(', ')}
+          width={BAR}
+          height={4}
+        />
+      ) : (
+        <Text>{shown.map(one => ({ ok: '━━', running: '━╺', failed: '✗✗', waiting: '╌╌' })[one.step]).join(' ')}</Text>
+      )}
+      <Text size="caption" dimColor={watched.step !== 'failed'} color={watched.step === 'failed' ? 'error' : undefined}>
+        {STEP_NAMES[watched.name]}
+      </Text>
     </Box>
   )
 }
@@ -134,10 +132,14 @@ const stateOf = (card: Card): Step =>
         : 'ok'
 
 /** Where the deployment under way stands. */
-function stepsUnderWay(card: Card): Required<Steps> {
+function stepsUnderWay(card: Card): Steps {
+  // A promotion, a config change or a rollback releases what is already built:
+  // the newest build is then older than the release in place.
+  const hasBuilt = card.build !== null && (card.deployedAt === null || card.build.at > card.deployedAt)
+  if (card.deploy === 'releasing' && !hasBuilt) return { release: 'running' }
   const commit = card.build?.commit ?? card.commit ?? ''
   const steps = stepsOf(card, commit)
-  // A promotion releases without a build, and a config change redeploys the same commit.
+  // The build ended and its release phase runs.
   const isReleaseOnly = card.deploy === 'releasing' && card.build?.status !== 'pending'
   const ci = (commit === card.commit ? card.ci : card.buildCi)?.state
 
@@ -211,9 +213,9 @@ const isReviewBroken = (review: Review | undefined) =>
 
 type Drawn = Row & { steps?: Steps | null }
 
-/** A row whose deployment moves ends with its three bars. */
+/** A row whose deployment moves ends with its bar. */
 const drawn = (ui: UI, { steps, ...row }: Drawn, nameWidth: number) =>
-  line(ui, { ...row, end: steps && bars(ui, steps) }, nameWidth)
+  line(ui, { ...row, end: steps && bar(ui, steps, `steps-${row.key}`) }, nameWidth)
 
 function pullRow(ui: UI, pull: PullRequest, data: Data, act: Actions): Drawn {
   const { Button } = ui
@@ -316,7 +318,7 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
     main && data.view && card.stage === firstStage(data.view) && main.commit !== card.commit ? main : null
   const feeder = data.view && feederOf(card, data.view.cards)
   // A promotion copies a slug already built: its release alone runs.
-  // The CI gates the first stage: a stage fed by promotion never waits for one.
+  // The CI gates the first stage: a build on a stage fed by promotion never waits for one.
   const steps: Steps | null = isPromoting
     ? { release: 'running' }
     : isMoving(card)
