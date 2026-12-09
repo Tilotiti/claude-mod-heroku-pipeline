@@ -100,25 +100,35 @@ test('staging is ready only with the head of main, green and at rest', async () 
     behind: null,
     targets: [],
     dynos: [],
+    waitsForCi: null,
     ...extra,
   })
+  const NOW = Date.parse('2026-11-30T12:00:00Z')
   const staging = card('s', 'staging')
   const cards = [staging, card('p', 'production')]
-  const head = (ci: Main['ci'], commit = 'abcdef1234'): Main => ({ commit, ci })
-  const of = (main: Main | null, source = staging) => gateOf(source, cards, main)
+  const head = (ci: Main['ci'], commit = 'abcdef1234', firstSeenAt = NOW): Main => ({ commit, ci, firstSeenAt, readAt: NOW })
+  const of = (main: Main | null, source = staging, githubError: string | null = null, now = NOW) =>
+    gateOf(source, cards, { main, githubError }, now)
 
   expect(of(head('ok'))).toEqual({ state: 'ready', text: 'Ready for production · CI passed' })
   expect(of(head('running', 'fedcba9876'))).toEqual({ state: 'waiting', text: 'Wait: main CI running' })
   expect(of(head('failed', 'fedcba9876'))).toEqual({ state: 'failed', text: 'main CI failed on fedcba9' })
   expect(of(head('ok', 'fedcba9876'))).toEqual({ state: 'waiting', text: 'Wait: fedcba9 not deployed yet' })
-  expect(of(head(null))?.state).toBe('unknown')
-  expect(of(null)).toEqual({ state: 'unknown', text: 'CI unknown' })
+  // A head just pushed has no check yet: two minutes later, no CI tests it.
+  expect(of(head(null))).toEqual({ state: 'waiting', text: 'Wait: CI not started on abcdef1' })
+  expect(of(head(null, 'abcdef1234', NOW - 120_000))).toEqual({ state: 'unknown', text: 'No CI on abcdef1' })
+  // A GitHub that does not answer is not a commit without checks: what it said last shows with its age.
+  expect(of(null, staging, 'timeout')).toEqual({ state: 'unknown', text: 'GitHub unreachable' })
+  expect(of(head('ok'), staging, 'timeout', NOW + 180_000)).toEqual({
+    state: 'unknown',
+    text: 'GitHub unreachable · 3 min ago: Ready for production · CI passed',
+  })
   expect(of(head('ok'), { ...staging, deploy: 'releasing' })?.text).toBe('Wait: release in progress')
   expect(of(head('ok'), { ...staging, deploy: 'failed' })?.state).toBe('failed')
   expect(of(head('ok'), { ...staging, dynos: [{ type: 'worker', up: 0, wanted: 1, crashed: 1 }] })?.state).toBe('failed')
   expect(of(head('ok'), cards[1]!)).toBeNull()
   // Behind a development stage, main does not feed staging.
-  expect(gateOf(staging, [card('d', 'development'), ...cards], head('failed'))).toBeNull()
+  expect(gateOf(staging, [card('d', 'development'), ...cards], { main: head('failed'), githubError: null }, NOW)).toBeNull()
 })
 
 test('a pull request is green only when every check is', async () => {
@@ -205,7 +215,7 @@ test('a promotion lists the pull requests along the branch, and direct commits',
 test('Heroku CI speaks for a commit GitHub knows nothing of yet', async () => {
   const run = (status: string) => lastRuns([{ number: 4, status, commit_sha: 'x' }])
   const of = (github: 'ok' | 'running' | 'failed' | null, runs = run('running')) =>
-    mainWith({ commit: 'x', ci: github }, runs)?.ci
+    mainWith({ commit: 'x', ci: github, firstSeenAt: 0, readAt: 0 }, runs)?.ci
   expect(of(null)).toBe('running')
   expect(of('ok')).toBe('running')
   expect(of('failed')).toBe('failed')
@@ -214,7 +224,7 @@ test('Heroku CI speaks for a commit GitHub knows nothing of yet', async () => {
   expect(of('ok', [])).toBe('ok')
   expect(of(null, [])).toBeNull()
   expect(mainWith(null, run('running'))).toBeNull()
-  expect(mainWith({ commit: 'x', ci: null }, run('running'))?.run).toBe(4)
+  expect(mainWith({ commit: 'x', ci: null, firstSeenAt: 0, readAt: 0 }, run('running'))?.run).toBe(4)
 })
 
 test('a pull request takes the failed Heroku run of its head, once', async () => {

@@ -1,4 +1,4 @@
-import type { App, Card, Change, Check, Deploy, Main, PullRequest, Run, Stage, Verdict } from '../types'
+import type { App, Card, Change, Check, Deploy, Main, PullRequest, Run, Stage, Verdict, View } from '../types'
 import { plural } from './style'
 import type { Step } from './style'
 
@@ -171,11 +171,32 @@ export function targetsOf(source: App, apps: App[]): App[] {
 
 export const short = (commit: string | null | undefined) => commit?.slice(0, 7) ?? '—'
 
+// Heroku CI and GitHub Actions name their run a few seconds after a push: no check before that is no news.
+const CI_START = 2 * 60_000
+
+/** Whether the head of the default branch is too new for its checks to show. */
+export const isCiAwaited = (main: Main | null | undefined, now: number) =>
+  main?.ci === null && now - main.firstSeenAt < CI_START
+
+/** What the checks of the head of the default branch say of `card`. */
+function headVerdict(card: Card, main: Main, now: number): Verdict {
+  const verdict = (state: Verdict['state'], text: string) => ({ state, text })
+  const name = main.run ? `Heroku CI #${main.run}` : 'main CI'
+  if (main.ci === 'failed') return verdict('failed', `${name} failed on ${short(main.commit)}`)
+  if (main.ci === 'running') return verdict('waiting', `Wait: ${name} running`)
+  if (isCiAwaited(main, now)) return verdict('waiting', `Wait: CI not started on ${short(main.commit)}`)
+  if (main.ci === null) return verdict('unknown', `No CI on ${short(main.commit)}`)
+  if (main.commit !== card.commit)
+    return verdict('waiting', `Wait: ${short(main.commit)} not deployed yet`)
+
+  return verdict('ready', 'Ready for production · CI passed')
+}
+
 /**
  * Whether `card` can be promoted without a second thought; null where the
  * question does not arise. Main feeds the first stage alone.
  */
-export function gateOf(card: Card, cards: Card[], main: Main | null): Verdict | null {
+export function gateOf(card: Card, cards: Card[], { main, githubError }: Pick<View, 'main' | 'githubError'>, now: number): Verdict | null {
   if (card.stage !== 'development' && card.stage !== 'staging') return null
   const verdict = (state: Verdict['state'], text: string) => ({ state, text })
   if (isMoving(card))
@@ -184,15 +205,12 @@ export function gateOf(card: Card, cards: Card[], main: Main | null): Verdict | 
   if (card.deploy === 'failed') return verdict('failed', 'Deploy failed')
   if (hasCrashed(card))
     return verdict('failed', `${card.dynos.filter(one => one.crashed).map(one => one.type).join(', ')} crashed`)
-  if (!main) return verdict('unknown', 'CI unknown')
-  const name = main.run ? `Heroku CI #${main.run}` : 'main CI'
-  if (main.ci === 'failed') return verdict('failed', `${name} failed on ${short(main.commit)}`)
-  if (main.ci === 'running') return verdict('waiting', `Wait: ${name} running`)
-  if (main.ci === null) return verdict('unknown', `CI unknown on ${short(main.commit)}`)
-  if (main.commit !== card.commit)
-    return verdict('waiting', `Wait: ${short(main.commit)} not deployed yet`)
+  if (!main) return verdict('unknown', 'GitHub unreachable')
+  const said = headVerdict(card, main, now)
+  // What GitHub said last still shows, with its age: it no longer gates a promotion.
+  if (githubError !== null) return verdict('unknown', `GitHub unreachable · ${ago(main.readAt, now)}: ${said.text}`)
 
-  return verdict('ready', 'Ready for production · CI passed')
+  return said
 }
 
 /** The app whose code `app` receives by promotion. */
@@ -207,8 +225,8 @@ export function feederOf(app: App, apps: App[]): App | null {
   return null
 }
 
-export function ago(iso: string, now: number): string {
-  const minutes = Math.max(0, Math.round((now - Date.parse(iso)) / 60000))
+export function ago(at: string | number, now: number): string {
+  const minutes = Math.max(0, Math.round((now - (typeof at === 'number' ? at : Date.parse(at))) / 60000))
   if (minutes < 1) return 'just now'
   if (minutes < 60) return `${minutes} min ago`
   if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`

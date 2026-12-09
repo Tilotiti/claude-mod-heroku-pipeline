@@ -33,6 +33,10 @@ type Here = {
   isCrashed?: boolean
   /** The conclusion of the pull requests' check. */
   checks?: string
+  /** GitHub refuses the read of the default branch. */
+  isGithubDown?: boolean
+  /** Whether staging waits for the checks of a push before it builds it; Heroku does not say without it. */
+  waitsForCi?: boolean
   /** The status of a Heroku CI run, and the commit it tests. */
   run?: { status: string; commit: string }
   /** The Heroku CLI is not installed. */
@@ -93,6 +97,8 @@ function world(on: On, here: Here = {}) {
           '2026-11-30T11:51:00+00:00 app[web.1]: {"message":"fine","level_name":"INFO","channel":"app"}',
         ].join('\n'),
       )
+    if (line.includes('api graphql') && here.isGithubDown)
+      return { value: { ...done('').value, exitCode: 1, stderr: 'HTTP 502: Bad Gateway\nmore' } }
     if (line.includes('api graphql')) return done('{"commit":"newcommit","state":"SUCCESS"}')
     // `gh pr view` alone reads the branch's pull request, number 7.
     if (line.includes('pr view')) {
@@ -182,6 +188,8 @@ function world(on: On, here: Here = {}) {
       heroku.released = said.filter(([, one]) => one.status === 'succeeded').map(([id]) => id)
       body = said.map(([id, one]) => ({ app: { id }, status: one.status, error_message: one.error }))
     }
+    else if (path === '/apps/s/github' && here.waitsForCi !== undefined)
+      body = { auto_deploy: true, wait_for_ci: here.waitsForCi }
     else if (path.startsWith('/apps/'))
       body = { name: `shop-${path.split('/')[2]}`, web_url: 'https://shop.example' }
 
@@ -579,5 +587,53 @@ test('a failed Heroku run marks its pull request before GitHub hears of it', asy
   expect(await ui.find({ key: 'ci-pr-7' })).toBeDefined()
   await ui.press({ key: 'fix-7' })
   expect(filled[0]).toMatch(/pipelines\/P\/tests\/41/)
+  await ui.unmount()
+})
+
+test('a head of main without a check yet waits and is read again soon, then names a commit no CI tests', async ($, on) => {
+  const { seen, clock, ui } = await opened($, on, { answer: SILENT })
+  const reads = () => seen.ran.filter(line => line.includes('api graphql')).length
+
+  expect(await ui.find({ type: 'Text', text: /Wait: CI not started on later55/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /CI unknown/ })).toBeUndefined()
+  const before = reads()
+  await clock.advance(10_000)
+  expect(reads()).toBe(before + 1)
+
+  await clock.advance(120_000)
+  expect(await ui.find({ type: 'Text', text: /No CI on later55/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a GitHub that does not answer keeps what it said, with its age and its reason', async ($, on) => {
+  const here: Here = {}
+  const { clock, ui } = await opened($, on, here)
+  here.isGithubDown = true
+  await clock.advance(70_000)
+
+  expect(await ui.find({ type: 'Text', text: /GitHub unreachable · 1 min ago: Ready for production · CI passed/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^HTTP 502: Bad Gateway$/ })).toBeDefined()
+  // Old news gates nothing: the promotion is a forced one.
+  expect(await ui.find({ key: 'promote-s', text: /Force/ })).toBeDefined()
+
+  here.isGithubDown = false
+  await clock.advance(20_000)
+  expect(await ui.find({ type: 'Text', text: /GitHub unreachable/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('where Heroku deploys a push without waiting for the CI, the bar has no CI step and the row says so', async ($, on) => {
+  const { ui } = await opened($, on, { building: 's', waitsForCi: false })
+
+  expect(await stepsOn(ui, 's')).toBe('Build in progress, Release to come')
+  expect(await ui.find({ type: 'Text', text: /deploys without waiting for CI/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('where Heroku waits for the CI, the bar keeps its CI step', async ($, on) => {
+  const { ui } = await opened($, on, { building: 's', waitsForCi: true })
+
+  expect(await stepsOn(ui, 's')).toBe('CI done, Build in progress, Release to come')
+  expect(await ui.find({ type: 'Text', text: /deploys without waiting for CI/ })).toBeUndefined()
   await ui.unmount()
 })

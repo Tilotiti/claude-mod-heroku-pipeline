@@ -18,6 +18,7 @@ const appInfos = new Map<string, { name: string; url: string }>()
 const commits = new Map<string, string | null>()
 const gaps = new Map<string, Gap>()
 const dynos = new Map<string, { at: number; dynos: Dyno[] }>()
+const waits = new Map<string, { at: number; waitsForCi: boolean | null }>()
 
 export async function api<T>(
   $: EngineInterface,
@@ -185,43 +186,60 @@ async function dynosOf($: EngineInterface, appId: string): Promise<Dyno[]> {
   }
 }
 
-/** One GraphQL call covers commit statuses and check runs alike. Never cached: it gates a promotion. */
-async function mainOf($: EngineInterface, repo: string): Promise<Main | null> {
-  const [owner, name] = repo.split('/')
-  if (!owner || !name) return null
-  try {
-    const out = await sh($, 'gh', [
-      'api',
-      'graphql',
-      '-f',
-      `owner=${owner}`,
-      '-f',
-      `name=${name}`,
-      '-f',
-      'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{target{... on Commit{oid statusCheckRollup{state}}}}}}',
-      '--jq',
-      '.data.repository.defaultBranchRef.target | {commit: .oid, state: .statusCheckRollup.state}',
-    ])
-    const { commit, state } = JSON.parse(out) as { commit?: string; state?: string | null }
+/** Read once in ten minutes: the setting changes on a person's press in the dashboard alone. */
+async function waitsForCiOf($: EngineInterface, appId: string): Promise<boolean | null> {
+  const now = await $.clock.now()
+  const known = waits.get(appId)
+  if (known && now - known.at < 600_000) return known.waitsForCi
+  // The same undocumented API as the pipeline's link: without it the bar draws the CI as before.
+  const found = await api<{ auto_deploy?: boolean; wait_for_ci?: boolean }>($, `${GITHUB_LINKS}/apps/${appId}/github`).catch(
+    () => null,
+  )
+  const waitsForCi = found?.auto_deploy ? (found.wait_for_ci ?? null) : null
+  waits.set(appId, { at: now, waitsForCi })
 
-    return commit ? { commit, ci: ciOf(state ? [{ state }] : []) } : null
-  } catch {
-    return null
-  }
+  return waitsForCi
 }
 
-export async function loadView($: EngineInterface, pipeline: Pipeline): Promise<View> {
+/**
+ * One GraphQL call covers commit statuses and check runs alike. Never cached: it gates a promotion.
+ * Rejects when GitHub does not answer: no answer is not a commit without checks.
+ */
+async function mainOf($: EngineInterface, repo: string): Promise<Pick<Main, 'commit' | 'ci'>> {
+  const [owner = '', name = ''] = repo.split('/')
+  const out = await sh($, 'gh', [
+    'api',
+    'graphql',
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+    '-f',
+    'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{target{... on Commit{oid statusCheckRollup{state}}}}}}',
+    '--jq',
+    '.data.repository.defaultBranchRef.target | {commit: .oid, state: .statusCheckRollup.state}',
+  ])
+  const { commit, state } = JSON.parse(out) as { commit?: string; state?: string | null }
+  if (!commit) throw new Error(`no default branch on ${repo}`)
+
+  return { commit, ci: ciOf(state ? [{ state }] : []) }
+}
+
+/** `before` is the last view read: it dates the head of the default branch, and stands in for a GitHub that does not answer. */
+export async function loadView($: EngineInterface, pipeline: Pipeline, before: View | null = null): Promise<View> {
   // The review apps are read one session at a time, in `loadReviews`.
   const couplings = (await couplingsOf($, pipeline)).filter(
     one => one.stage !== 'review' && STAGES.includes(one.stage),
   )
-  const [apps, runs, main] = await Promise.all([
+  const [apps, runs, head] = await Promise.all([
     Promise.all(couplings.map(one => appOf($, one))),
     // A pipeline without Heroku CI refuses this call.
     api<TestRun[]>($, `/pipelines/${pipeline.id}/test-runs`, {
       range: 'number ..; order=desc, max=100',
     }).catch(() => []),
-    mainOf($, pipeline.repo),
+    mainOf($, pipeline.repo).catch((error: unknown) => ({
+      githubError: String((error as Error).message ?? error).split('\n')[0]!,
+    })),
   ])
   apps.sort((a, b) => a.name.localeCompare(b.name))
   const cards = await Promise.all(
@@ -238,13 +256,19 @@ export async function loadView($: EngineInterface, pipeline: Pipeline): Promise<
             : null,
         targets: targetsOf(app, apps).map(one => one.id),
         dynos: await dynosOf($, app.id),
+        // The default branch feeds the first stage alone.
+        waitsForCi: feeder ? null : await waitsForCiOf($, app.id),
       }
     }),
   )
 
   const tested = lastRuns(runs)
+  const now = await $.clock.now()
+  const known = before?.main ?? null
+  if ('githubError' in head) return { cards, main: known, githubError: head.githubError, runs: tested, at: now }
+  const main = { ...head, firstSeenAt: known?.commit === head.commit ? known.firstSeenAt : now, readAt: now }
 
-  return { cards, main: mainWith(main, tested), runs: tested, at: await $.clock.now() }
+  return { cards, main: mainWith(main, tested), githubError: null, runs: tested, at: now }
 }
 
 type ReviewApp = { pr_number: number | null; status: Review['status']; app: { id: string } | null }
@@ -261,7 +285,7 @@ export async function loadReviews($: EngineInterface, pipeline: Pipeline, number
         // An app being created or deleted may not answer yet, or any more.
         const card = one.app
           ? await appOf($, { app: one.app, stage: 'review' })
-              .then(async app => ({ ...app, ci: null, buildCi: null, behind: null, targets: [], dynos: await dynosOf($, app.id) }))
+              .then(async app => ({ ...app, ci: null, buildCi: null, behind: null, targets: [], dynos: await dynosOf($, app.id), waitsForCi: null }))
               .catch(() => null)
           : null
 

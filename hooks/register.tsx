@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AppErrors, Card, Change, Confirm, LogError, Main, Pipeline, Promotion, View } from '../types'
+import type { AppErrors, Card, Change, Confirm, LogError, Pipeline, Promotion, View } from '../types'
 import { api, findPipeline, findPullRequest, gapOf, loadReviews, loadView } from './heroku'
 import { remoteErrorsIn } from './logs'
 import { prNumbersIn } from './parse'
-import { STAGES, STAGE_LABELS, compareUrl, gateOf, repoSlug, short, withRun } from './pipeline'
+import { STAGES, STAGE_LABELS, compareUrl, gateOf, isCiAwaited, repoSlug, short, withRun } from './pipeline'
 import { sh } from './shell'
 import { band, isDeploying, isLive } from './views'
 import type { Actions, Data } from './views'
@@ -21,7 +21,7 @@ const trackedAtom = atom({ plugin: 'heroku-pipeline', key: 'tracked' } as const,
 const pullsAtom = atom({ plugin: 'heroku-pipeline', key: 'pulls' } as const, [], { shape: '2' })
 const reviewsAtom = atom({ plugin: 'heroku-pipeline', key: 'reviews' } as const, [], { shape: '1' })
 const pipelineAtom = atom({ plugin: 'heroku-pipeline', key: 'pipeline' } as const, null, { shape: '1' })
-const viewAtom = atom({ plugin: 'heroku-pipeline', key: 'view' } as const, null, { shape: '2' })
+const viewAtom = atom({ plugin: 'heroku-pipeline', key: 'view' } as const, null, { shape: '3' })
 const appErrorsAtom = atom({ plugin: 'heroku-pipeline', key: 'appErrors' } as const, {}, { shape: '1' })
 const mergedAtom = atom({ plugin: 'heroku-pipeline', key: 'mergedAt' } as const, null, { shape: '1' })
 const confirmAtom = atom({ plugin: 'heroku-pipeline', key: 'confirm' } as const, null, { shape: '1' })
@@ -164,12 +164,12 @@ async function refresh($: EngineInterface, maxAge: number) {
   try {
     const now = await $.clock.now()
     lastLoad = now
-    const key = `snapshot2:${pipeline.id}`
+    const key = `snapshot3:${pipeline.id}`
     /** Shows the snapshot when it is younger than `age`, else what Heroku says now. */
     const show = async (age: number) => {
       const kept = (await $.store.get(key)) as View | undefined
       // No age, no snapshot: one stamped during this very read is not younger than `now`.
-      const view = kept && age > 0 && now - kept.at < age ? kept : await loadView($, pipeline)
+      const view = kept && age > 0 && now - kept.at < age ? kept : await loadView($, pipeline, kept ?? null)
       if (view !== kept) await $.store.set(key, view)
       await update($, viewAtom, () => view)
 
@@ -212,12 +212,18 @@ async function tick($: EngineInterface) {
     if (now - lastPull >= (isChecking ? CI : SLOW)) await readPulls($)
     const mergedAt = await read($, mergedAtom)
     if (mergedAt && now - mergedAt >= MERGE_WAIT) await update($, mergedAtom, () => null)
+    const view = await read($, viewAtom)
     const isFast =
-      isDeploying(await read($, viewAtom), await read($, reviewsAtom)) ||
+      isDeploying(view, await read($, reviewsAtom)) ||
       (await read($, mergedAtom)) !== null ||
-      (await read($, promotionAtom))?.state === 'pending'
+      (await read($, promotionAtom))?.state === 'pending' ||
+      // A push just landed: its checks show within seconds.
+      isCiAwaited(view?.main, now)
     const isTesting =
-      (await read($, viewAtom))?.main?.ci === 'running' || (await testedPulls($)).some(one => one.ci === 'running')
+      view?.main?.ci === 'running' ||
+      // GitHub did not answer: ask again before a minute.
+      (view?.githubError ?? null) !== null ||
+      (await testedPulls($)).some(one => one.ci === 'running')
     const period = isFast ? TICK : isTesting ? CI : SLOW
     if (now - lastLoad >= period) await refresh($, period - 1000)
   } catch (error) {
@@ -251,8 +257,9 @@ async function start($: EngineInterface) {
 }
 
 /** What a forced promotion leaves behind, in the person's words. */
-function warningsOf(source: Card, cards: Card[], main: Main | null) {
-  const verdict = gateOf(source, cards, main)
+function warningsOf(source: Card, view: View, now: number) {
+  const { main } = view
+  const verdict = gateOf(source, view.cards, view, now)
   if (!verdict || verdict.state === 'ready') return []
   const isLeftOut = main !== null && main.commit !== source.commit
 
@@ -285,7 +292,7 @@ async function askPromotion($: EngineInterface, sourceId: string) {
     targets: apps.map((card, index) => ({ id: card.id, name: card.name, picked: true, missing: gaps[index]?.missing ?? 0 })),
     changes,
     diffUrl: base ? compareUrl(pipeline.repo, base, source.commit) : null,
-    warnings: warningsOf(source, view.cards, view.main),
+    warnings: warningsOf(source, view, await $.clock.now()),
     error: null,
   }
   await update($, confirmAtom, () => confirm)

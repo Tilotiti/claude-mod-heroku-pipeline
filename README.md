@@ -40,8 +40,8 @@ failing checks in the prompt box without sending them.
 ## Promotion
 
 The row of the first stage says whether its code can go to production: “Ready” when it runs the
-head of the default branch with a passing CI and nothing under way, else “Wait”, “main CI failed”
-or “CI unknown”. The button then reads “Force”: it promotes what already runs on staging, and the
+head of the default branch with a passing CI and nothing under way, else “Wait” or “main CI failed”.
+The button then reads “Force”: it promotes what already runs on staging, and the
 confirmation says what stays out. The confirmation lists the pull requests that ship, links their
 diff on GitHub and lets you untick an app. Only a press on “Promote” or “Force” in it starts a
 promotion.
@@ -50,11 +50,22 @@ A running promotion adds no line. The row of each app that receives it reads “
 then shows that commit once Heroku released it. If Heroku refuses, a line under the row gives
 Heroku's reason until you press “Close”.
 
+Three texts tell why the row has no CI verdict. “Wait: CI not started” shows for two minutes after
+the mod first sees a commit at the head of the default branch: Heroku CI and GitHub Actions name
+their run a few seconds after a push, and the mod reads again every ten seconds. “No CI” shows after
+those two minutes, when no check tests the commit. “GitHub unreachable” shows when GitHub does not
+answer: the row keeps what GitHub said last, with its age, and GitHub's reason sits under it.
+
 ## Heroku CI
 
 The band reads the pipeline's Heroku CI runs as well as GitHub's checks, since GitHub may hear of a
 run only once it ended. While Heroku CI runs on the default branch, staging names the run and shows
 its bar; a pull request takes the verdict of the run of its head. “CI” opens the run on Heroku.
+
+Heroku CI starts on every push and waits for no other check. An app with automatic deploys builds a
+push at once, unless “Wait for CI to pass before deploy” is ticked in its Deploy tab. The bar
+follows that setting: with it the bar reads CI, Build, Release; without it the bar has no CI step,
+and the row reads “deploys without waiting for CI” while the CI of the commit has not passed.
 
 ## Requirements
 
