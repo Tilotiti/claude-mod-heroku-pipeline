@@ -34,6 +34,8 @@ export type Card = App & {
   targets: string[]
   /** The process types the app runs, empty where Heroku does not say. */
   dynos: Dyno[]
+  /** Whether Heroku waits for the checks of a pushed commit before it builds it; null where it deploys no push or does not say. */
+  waitsForCi: boolean | null
 }
 
 export type Dyno = { type: string; up: number; wanted: number; crashed: number }
@@ -48,8 +50,11 @@ export type Review = {
   card: Card | null
 }
 
-/** The head of the default branch on GitHub, with the verdict of its checks and its Heroku CI run. */
-export type Main = { commit: string; ci: Check['state'] | null; run?: number }
+/**
+ * The head of the default branch on GitHub, with the verdict of its checks and its Heroku CI run.
+ * `firstSeenAt` is when the mod first read this commit there, `readAt` when GitHub last answered.
+ */
+export type Main = { commit: string; ci: Check['state'] | null; run?: number; firstSeenAt: number; readAt: number }
 
 /** Whether the code of the first stage can go to the next one, and why. */
 export type Verdict = { state: 'ready' | 'waiting' | 'failed' | 'unknown'; text: string }
@@ -57,7 +62,8 @@ export type Verdict = { state: 'ready' | 'waiting' | 'failed' | 'unknown'; text:
 /** The last Heroku CI run of a commit. */
 export type Run = Check & { commit: string }
 
-export type View = { cards: Card[]; main: Main | null; runs: Run[]; at: number }
+/** `githubError` is why GitHub did not answer this read: `main` then holds what it said before. */
+export type View = { cards: Card[]; main: Main | null; githubError: string | null; runs: Run[]; at: number }
 
 export type Target = { id: string; name: string; picked: boolean; missing: number }
 

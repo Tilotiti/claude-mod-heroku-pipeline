@@ -138,10 +138,11 @@ function stepsUnderWay(card: Card): Steps {
   const commit = card.build?.commit ?? card.commit ?? ''
   const steps = stepsOf(card, commit)
   const ci = (commit === card.commit ? card.ci : card.buildCi)?.state
-  // Heroku builds once the CI passed.
-  if (card.deploy === 'releasing') return { ci: ci ?? 'ok', build: 'ok', release: 'running' }
+  // Where Heroku waits for the CI, it builds once the CI passed; elsewhere the CI is no step of the deployment.
+  const waited: Pick<Steps, 'ci'> = card.waitsForCi === false ? {} : { ci: ci ?? 'ok' }
+  if (card.deploy === 'releasing') return { ...waited, build: 'ok', release: 'running' }
 
-  return { ci: ci ?? 'ok', build: steps?.build ?? 'ok', release: steps?.release ?? 'waiting' }
+  return { ...waited, build: steps?.build ?? 'ok', release: steps?.release ?? 'waiting' }
 }
 
 /** A pull request's way to its review app; null once nothing moves. */
@@ -262,7 +263,7 @@ function verdictOf(card: Card, data: Data): Verdict | null {
   if (data.mergedAt !== null && card.stage === firstStage(data.view) && !isMoving(card))
     return { state: 'waiting', text: 'Wait: merged, build expected' }
 
-  return gateOf(card, data.view.cards, data.view.main)
+  return gateOf(card, data.view.cards, data.view, data.now)
 }
 
 function promoteButton({ Button }: UI, card: Card, data: Data, act: Actions) {
@@ -310,16 +311,17 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
   const coming =
     main && data.view && card.stage === firstStage(data.view) && main.commit !== card.commit ? main : null
   const feeder = data.view && feederOf(card, data.view.cards)
+  const waitsForCi = card.waitsForCi !== false
   // A promotion copies a slug already built: its release alone runs.
   // The CI gates the first stage: a build on a stage fed by promotion never waits for one.
   const steps: Steps | null = isPromoting
     ? { release: 'running' }
     : isMoving(card)
       ? { ...stepsUnderWay(card), ...(feeder ? { ci: undefined } : {}) }
-      : coming?.ci === 'running' || coming?.ci === 'failed'
+      : waitsForCi && (coming?.ci === 'running' || coming?.ci === 'failed')
         ? { ci: coming.ci, build: 'waiting', release: 'waiting' }
         : isAwaited
-          ? { ci: 'running', build: 'waiting', release: 'waiting' }
+          ? { ...(waitsForCi ? { ci: 'running' as const } : {}), build: 'waiting', release: 'waiting' }
           : null
   const late = card.behind?.ahead ?? 0
   const gate = verdictOf(card, data)
@@ -342,6 +344,7 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
       promoted?.state === 'failed' && { text: 'Promotion failed', tone: 'error' },
       isPromoting && { text: `Promoting ${short(data.promotion!.commit)}`, tone: 'warning' },
       shown && { text: shown.text, tone: GATE[shown.state].tone },
+      !waitsForCi && isMoving(card) && card.buildCi?.state !== 'ok' && { text: 'deploys without waiting for CI', tone: 'warning' },
       !shown && card.deploy === 'failed' && { text: 'deploy failed', tone: 'error' },
       !shown && crashedFact(card),
       { text: card.commit ? short(isMoving(card) ? (card.build?.commit ?? card.commit) : card.commit) : 'never deployed' },
@@ -371,6 +374,12 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
       promoted?.state === 'failed' && promoted.error && (
         <Box paddingX={3}>
           <Text size="caption" color="error">{promoted.error}</Text>
+        </Box>
+      ),
+      // GitHub's reason in full, under the row whose verdict it holds up.
+      shown && data.view?.githubError && card.stage === firstStage(data.view) && (
+        <Box paddingX={3}>
+          <Text size="caption" color="error" wrap="truncate-end">{data.view.githubError}</Text>
         </Box>
       ),
       data.appErrors[card.id] && errorList(ui, card, data.appErrors[card.id]!, data.now, act),
