@@ -609,16 +609,27 @@ test('a head of main without a check yet waits and is read again soon, then name
   await ui.unmount()
 })
 
-test('a GitHub that does not answer keeps what it said, with its age and its reason', async ($, on) => {
+test('a GitHub that misses a read changes nothing on the row; three minutes of silence say so in one line', async ($, on) => {
   const here: Here = {}
   const { clock, ui } = await opened($, on, here)
   here.isGithubDown = true
   await clock.advance(70_000)
 
-  expect(await ui.find({ type: 'Text', text: /GitHub unreachable · 1 min ago: Ready for production · CI passed/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^HTTP 502: Bad Gateway$/ })).toBeDefined()
-  // Old news gates nothing: the promotion is a forced one.
+  // One missed read: the row keeps what GitHub said last.
+  expect(await ui.find({ type: 'Text', text: /GitHub unreachable/ })).toBeUndefined()
+  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+  // A promotion does not keep silent: old news makes it a forced one.
+  await ui.press({ key: 'promote-s' })
+  expect(await ui.find({ type: 'Text', text: /^GitHub did not answer: the CI verdict is 1 min old\.$/ })).toBeDefined()
+  expect(await ui.find({ key: 'confirm', text: /Force/ })).toBeDefined()
+  await ui.press({ key: 'cancel' })
+
+  await clock.advance(120_000)
+  expect(await ui.find({ type: 'Text', text: /GitHub unreachable · 3 min/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /HTTP 502/ })).toBeUndefined()
   expect(await ui.find({ key: 'promote-s', text: /Force/ })).toBeDefined()
+  // The command gives GitHub's reason.
+  expect((await $.command.run(run)).text).toMatch(/GitHub did not answer: HTTP 502: Bad Gateway$/)
 
   here.isGithubDown = false
   await clock.advance(20_000)
@@ -661,6 +672,6 @@ test('a command that starts and fails is not looked for elsewhere, and the path 
 
   expect(graphql()).toEqual(['/opt/homebrew/bin/gh'])
   expect(seen.ran.some(line => line.startsWith('/usr/local/bin/'))).toBe(false)
-  expect(await ui.find({ type: 'Text', text: /timed out/ })).toBeDefined()
+  expect((await $.command.run(run)).text).toMatch(/timed out/)
   await ui.unmount()
 })

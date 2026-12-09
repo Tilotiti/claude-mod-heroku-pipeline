@@ -174,6 +174,16 @@ export const short = (commit: string | null | undefined) => commit?.slice(0, 7) 
 // Heroku CI and GitHub Actions name their run a few seconds after a push: no check before that is no news.
 const CI_START = 2 * 60_000
 
+// A read GitHub misses says nothing: for this long, what it said last still holds on the row.
+const GITHUB_SILENCE = 3 * 60_000
+
+/** How long ago, as a length: "4 min", "2 h". */
+export function age(at: number, now: number): string {
+  const minutes = Math.max(1, Math.round((now - at) / 60000))
+
+  return minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 60)} h`
+}
+
 /** Whether the head of the default branch is too new for its checks to show. */
 export const isCiAwaited = (main: Main | null | undefined, now: number) =>
   main?.ci === null && now - main.firstSeenAt < CI_START
@@ -206,11 +216,10 @@ export function gateOf(card: Card, cards: Card[], { main, githubError }: Pick<Vi
   if (hasCrashed(card))
     return verdict('failed', `${card.dynos.filter(one => one.crashed).map(one => one.type).join(', ')} crashed`)
   if (!main) return verdict('unknown', 'GitHub unreachable')
-  const said = headVerdict(card, main, now)
-  // What GitHub said last still shows, with its age: it no longer gates a promotion.
-  if (githubError !== null) return verdict('unknown', `GitHub unreachable · ${ago(main.readAt, now)}: ${said.text}`)
+  if (githubError !== null && now - main.readAt >= GITHUB_SILENCE)
+    return verdict('unknown', `GitHub unreachable · ${age(main.readAt, now)}`)
 
-  return said
+  return headVerdict(card, main, now)
 }
 
 /** The app whose code `app` receives by promotion. */
@@ -225,8 +234,8 @@ export function feederOf(app: App, apps: App[]): App | null {
   return null
 }
 
-export function ago(at: string | number, now: number): string {
-  const minutes = Math.max(0, Math.round((now - (typeof at === 'number' ? at : Date.parse(at))) / 60000))
+export function ago(iso: string, now: number): string {
+  const minutes = Math.max(0, Math.round((now - Date.parse(iso)) / 60000))
   if (minutes < 1) return 'just now'
   if (minutes < 60) return `${minutes} min ago`
   if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`

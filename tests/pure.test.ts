@@ -119,10 +119,10 @@ test('staging is ready only with the head of main, green and at rest', async () 
   expect(of(head(null, 'abcdef1234', NOW - 120_000))).toEqual({ state: 'unknown', text: 'No CI on abcdef1' })
   // A GitHub that does not answer is not a commit without checks: what it said last shows with its age.
   expect(of(null, staging, 'timeout')).toEqual({ state: 'unknown', text: 'GitHub unreachable' })
-  expect(of(head('ok'), staging, 'timeout', NOW + 180_000)).toEqual({
-    state: 'unknown',
-    text: 'GitHub unreachable · 3 min ago: Ready for production · CI passed',
-  })
+  // One missed read says nothing: for three minutes the row keeps the last verdict.
+  expect(of(head('ok'), staging, 'timeout', NOW + 170_000)).toEqual({ state: 'ready', text: 'Ready for production · CI passed' })
+  expect(of(head('ok'), staging, 'timeout', NOW + 180_000)).toEqual({ state: 'unknown', text: 'GitHub unreachable · 3 min' })
+  expect(of(head('ok'), staging, 'timeout', NOW + 2 * 3_600_000)?.text).toBe('GitHub unreachable · 2 h')
   expect(of(head('ok'), { ...staging, deploy: 'releasing' })?.text).toBe('Wait: release in progress')
   expect(of(head('ok'), { ...staging, deploy: 'failed' })?.state).toBe('failed')
   expect(of(head('ok'), { ...staging, dynos: [{ type: 'worker', up: 0, wanted: 1, crashed: 1 }] })?.state).toBe('failed')
