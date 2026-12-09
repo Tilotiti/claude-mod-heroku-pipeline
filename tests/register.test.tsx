@@ -33,6 +33,8 @@ type Here = {
   isCrashed?: boolean
   /** The conclusion of the pull requests' check. */
   checks?: string
+  /** Why a command cannot run, as the engine says it; read at each run. */
+  refuse?: (line: string) => string | undefined
   /** GitHub refuses the read of the default branch. */
   isGithubDown?: boolean
   /** Whether staging waits for the checks of a push before it builds it; Heroku does not say without it. */
@@ -85,6 +87,8 @@ function world(on: On, here: Here = {}) {
   on('process.run', (_, e) => {
     const line = e.argv.join(' ')
     seen.ran.push(line)
+    const thrown = here.refuse?.(line)
+    if (thrown) return { deny: thrown }
     const answered = here.answer?.(line)
     if (answered !== undefined) return done(answered)
     if (here.isWithoutHeroku && line.includes('heroku'))
@@ -635,5 +639,28 @@ test('where Heroku waits for the CI, the bar keeps its CI step', async ($, on) =
 
   expect(await stepsOn(ui, 's')).toBe('CI done, Build in progress, Release to come')
   expect(await ui.find({ type: 'Text', text: /deploys without waiting for CI/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a command that starts and fails is not looked for elsewhere, and the path that starts is kept', async ($, on) => {
+  const here: Here = {
+    // The desktop app without Homebrew in PATH: `gh` alone is no file.
+    refuse: line => (line.startsWith('gh ') ? '$.process.run(gh) failed to start: ENOENT' : undefined),
+  }
+  const { seen, clock, ui } = await opened($, on, here)
+  const graphql = () => seen.ran.filter(line => line.includes('api graphql')).map(line => line.split(' ')[0])
+  // The missing path is tried once: every later call starts where the first one did.
+  expect(seen.ran.filter(line => line.startsWith('gh ')).length).toBe(1)
+  expect(graphql().length).toBeGreaterThan(0)
+  expect(graphql().every(path => path === '/opt/homebrew/bin/gh')).toBe(true)
+
+  // Homebrew's gh starts, and GitHub is slow: the failure is the command's own.
+  here.refuse = line => (line.includes('api graphql') ? '$.process.run(/opt/homebrew/bin/gh) timed out' : undefined)
+  seen.ran.length = 0
+  await clock.advance(70_000)
+
+  expect(graphql()).toEqual(['/opt/homebrew/bin/gh'])
+  expect(seen.ran.some(line => line.startsWith('/usr/local/bin/'))).toBe(false)
+  expect(await ui.find({ type: 'Text', text: /timed out/ })).toBeDefined()
   await ui.unmount()
 })
