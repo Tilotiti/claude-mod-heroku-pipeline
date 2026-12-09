@@ -33,6 +33,8 @@ type Here = {
   isCrashed?: boolean
   /** The conclusion of the pull requests' check. */
   checks?: string
+  /** Why a command cannot run, as the engine says it; read at each run. */
+  refuse?: (line: string) => string | undefined
   /** GitHub refuses the read of the default branch. */
   isGithubDown?: boolean
   /** Whether staging waits for the checks of a push before it builds it; Heroku does not say without it. */
@@ -85,6 +87,8 @@ function world(on: On, here: Here = {}) {
   on('process.run', (_, e) => {
     const line = e.argv.join(' ')
     seen.ran.push(line)
+    const thrown = here.refuse?.(line)
+    if (thrown) return { deny: thrown }
     const answered = here.answer?.(line)
     if (answered !== undefined) return done(answered)
     if (here.isWithoutHeroku && line.includes('heroku'))
@@ -605,16 +609,27 @@ test('a head of main without a check yet waits and is read again soon, then name
   await ui.unmount()
 })
 
-test('a GitHub that does not answer keeps what it said, with its age and its reason', async ($, on) => {
+test('a GitHub that misses a read changes nothing on the row; three minutes of silence say so in one line', async ($, on) => {
   const here: Here = {}
   const { clock, ui } = await opened($, on, here)
   here.isGithubDown = true
   await clock.advance(70_000)
 
-  expect(await ui.find({ type: 'Text', text: /GitHub unreachable · 1 min ago: Ready for production · CI passed/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^HTTP 502: Bad Gateway$/ })).toBeDefined()
-  // Old news gates nothing: the promotion is a forced one.
+  // One missed read: the row keeps what GitHub said last.
+  expect(await ui.find({ type: 'Text', text: /GitHub unreachable/ })).toBeUndefined()
+  expect(await ui.find({ key: 'promote-s', text: /Promote/ })).toBeDefined()
+  // A promotion does not keep silent: old news makes it a forced one.
+  await ui.press({ key: 'promote-s' })
+  expect(await ui.find({ type: 'Text', text: /^GitHub did not answer: the CI verdict is 1 min old\.$/ })).toBeDefined()
+  expect(await ui.find({ key: 'confirm', text: /Force/ })).toBeDefined()
+  await ui.press({ key: 'cancel' })
+
+  await clock.advance(120_000)
+  expect(await ui.find({ type: 'Text', text: /GitHub unreachable · 3 min/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /HTTP 502/ })).toBeUndefined()
   expect(await ui.find({ key: 'promote-s', text: /Force/ })).toBeDefined()
+  // The command gives GitHub's reason.
+  expect((await $.command.run(run)).text).toMatch(/GitHub did not answer: HTTP 502: Bad Gateway$/)
 
   here.isGithubDown = false
   await clock.advance(20_000)
@@ -635,5 +650,28 @@ test('where Heroku waits for the CI, the bar keeps its CI step', async ($, on) =
 
   expect(await stepsOn(ui, 's')).toBe('CI done, Build in progress, Release to come')
   expect(await ui.find({ type: 'Text', text: /deploys without waiting for CI/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a command that starts and fails is not looked for elsewhere, and the path that starts is kept', async ($, on) => {
+  const here: Here = {
+    // The desktop app without Homebrew in PATH: `gh` alone is no file.
+    refuse: line => (line.startsWith('gh ') ? '$.process.run(gh) failed to start: ENOENT' : undefined),
+  }
+  const { seen, clock, ui } = await opened($, on, here)
+  const graphql = () => seen.ran.filter(line => line.includes('api graphql')).map(line => line.split(' ')[0])
+  // The missing path is tried once: every later call starts where the first one did.
+  expect(seen.ran.filter(line => line.startsWith('gh ')).length).toBe(1)
+  expect(graphql().length).toBeGreaterThan(0)
+  expect(graphql().every(path => path === '/opt/homebrew/bin/gh')).toBe(true)
+
+  // Homebrew's gh starts, and GitHub is slow: the failure is the command's own.
+  here.refuse = line => (line.includes('api graphql') ? '$.process.run(/opt/homebrew/bin/gh) timed out' : undefined)
+  seen.ran.length = 0
+  await clock.advance(70_000)
+
+  expect(graphql()).toEqual(['/opt/homebrew/bin/gh'])
+  expect(seen.ran.some(line => line.startsWith('/usr/local/bin/'))).toBe(false)
+  expect((await $.command.run(run)).text).toMatch(/timed out/)
   await ui.unmount()
 })

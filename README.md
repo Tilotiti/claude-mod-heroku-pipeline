@@ -53,8 +53,12 @@ Heroku's reason until you press “Close”.
 Three texts tell why the row has no CI verdict. “Wait: CI not started” shows for two minutes after
 the mod first sees a commit at the head of the default branch: Heroku CI and GitHub Actions name
 their run a few seconds after a push, and the mod reads again every ten seconds. “No CI” shows after
-those two minutes, when no check tests the commit. “GitHub unreachable” shows when GitHub does not
-answer: the row keeps what GitHub said last, with its age, and GitHub's reason sits under it.
+those two minutes, when no check tests the commit.
+
+When GitHub misses a read, the row keeps what GitHub said last and the mod asks again within twenty
+seconds. After three minutes without an answer the row reads “GitHub unreachable” with the length of
+the silence, and `/heroku-pipeline` gives GitHub's reason. A promotion asked during the silence is a
+forced one: its confirmation says how old the CI verdict is.
 
 ## Heroku CI
 

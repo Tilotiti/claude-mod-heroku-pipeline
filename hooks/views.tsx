@@ -376,12 +376,6 @@ function appRow(ui: UI, card: Card, data: Data, act: Actions): Drawn {
           <Text size="caption" color="error">{promoted.error}</Text>
         </Box>
       ),
-      // GitHub's reason in full, under the row whose verdict it holds up.
-      shown && data.view?.githubError && card.stage === firstStage(data.view) && (
-        <Box paddingX={3}>
-          <Text size="caption" color="error" wrap="truncate-end">{data.view.githubError}</Text>
-        </Box>
-      ),
       data.appErrors[card.id] && errorList(ui, card, data.appErrors[card.id]!, data.now, act),
     ],
   }

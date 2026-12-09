@@ -5,7 +5,7 @@ import type { AppErrors, Card, Change, Confirm, LogError, Pipeline, Promotion, V
 import { api, findPipeline, findPullRequest, gapOf, loadReviews, loadView } from './heroku'
 import { remoteErrorsIn } from './logs'
 import { prNumbersIn } from './parse'
-import { STAGES, STAGE_LABELS, compareUrl, gateOf, isCiAwaited, repoSlug, short, withRun } from './pipeline'
+import { STAGES, STAGE_LABELS, age, compareUrl, gateOf, isCiAwaited, repoSlug, short, withRun } from './pipeline'
 import { sh } from './shell'
 import { band, isDeploying, isLive } from './views'
 import type { Actions, Data } from './views'
@@ -258,12 +258,19 @@ async function start($: EngineInterface) {
 
 /** What a forced promotion leaves behind, in the person's words. */
 function warningsOf(source: Card, view: View, now: number) {
-  const { main } = view
-  const verdict = gateOf(source, view.cards, view, now)
-  if (!verdict || verdict.state === 'ready') return []
+  const { main, githubError } = view
+  // What the checks said last, and how old that is when GitHub no longer answers: the row may keep silent, a promotion may not.
+  const said = gateOf(source, view.cards, { main, githubError: null }, now)
+  if (!said) return []
+  const unheard =
+    githubError === null
+      ? []
+      : [main ? `GitHub did not answer: the CI verdict is ${age(main.readAt, now)} old.` : 'GitHub did not answer: no CI verdict.']
+  const own = said.state === 'ready' || (!main && unheard.length) ? [] : [said.text]
+  if (unheard.length + own.length === 0) return []
   const isLeftOut = main !== null && main.commit !== source.commit
 
-  return [verdict.text, ...(isLeftOut ? [`${short(main.commit)} stays out of this promotion.`] : [])]
+  return [...unheard, ...own, ...(isLeftOut ? [`${short(main.commit)} stays out of this promotion.`] : [])]
 }
 
 async function askPromotion($: EngineInterface, sourceId: string) {
@@ -454,8 +461,11 @@ export const register: Register = on => {
     }
     await readPulls($)
     await refresh($, 0)
+    const githubError = (await read($, viewAtom))?.githubError ?? null
 
-    return { text: 'Heroku pipeline refreshed above the prompt.' }
+    return {
+      text: `Heroku pipeline refreshed above the prompt.${githubError === null ? '' : ` GitHub did not answer: ${githubError}`}`,
+    }
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
